@@ -512,7 +512,7 @@ def test_activity_workspace_allows_editing_and_deleting_excel_history(monkeypatc
         row for row in range(daily_table.rowCount())
         if daily_table.item(row, 0).data(modules.Qt.UserRole + 1) == "EXCEL_PERIOD"
     )
-    daily_table.selectRow(period_row)
+    daily_table.setCurrentCell(period_row, 0)
     dialog._edit_daily(daily_spec)
 
     conn = db_connect(db_path)
@@ -526,7 +526,7 @@ def test_activity_workspace_allows_editing_and_deleting_excel_history(monkeypatc
         row for row in range(daily_table.rowCount())
         if daily_table.item(row, 0).data(modules.Qt.UserRole + 1) == "EXCEL"
     )
-    daily_table.selectRow(excel_daily_row)
+    daily_table.setCurrentCell(excel_daily_row, 0)
     dialog._edit_daily(daily_spec)
 
     conn = db_connect(db_path)
@@ -548,7 +548,7 @@ def test_activity_workspace_allows_editing_and_deleting_excel_history(monkeypatc
         row for row in range(cost_table.rowCount())
         if cost_table.item(row, 0).data(modules.Qt.UserRole + 2) == "cost_entry"
     )
-    cost_table.selectRow(excel_row)
+    cost_table.setCurrentCell(excel_row, 0)
     assert cost_table.item(excel_row, 0).data(modules.Qt.UserRole + 1) == "EXCEL"
     dialog._edit_finance(cost_spec)
 
@@ -563,15 +563,15 @@ def test_activity_workspace_allows_editing_and_deleting_excel_history(monkeypatc
         row for row in range(daily_table.rowCount())
         if daily_table.item(row, 0).data(modules.Qt.UserRole + 1) == "EXCEL_PERIOD"
     )
-    daily_table.selectRow(period_row)
+    daily_table.setCurrentCell(period_row, 0)
     dialog._delete_daily(daily_spec)
     excel_daily_row = next(
         row for row in range(daily_table.rowCount())
         if daily_table.item(row, 0).data(modules.Qt.UserRole + 1) == "EXCEL"
     )
-    daily_table.selectRow(excel_daily_row)
+    daily_table.setCurrentCell(excel_daily_row, 0)
     dialog._delete_daily(daily_spec)
-    cost_table.selectRow(0)
+    cost_table.setCurrentCell(0, 0)
     dialog._delete_finance(cost_spec)
 
     conn = db_connect(db_path)
