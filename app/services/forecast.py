@@ -195,10 +195,20 @@ def calculate_schedule(
 
         required_start = initial_start
         required_finish = initial_finish
+        has_actual_progress = float(actual_to_date or 0) > 0
+        blocked_by_unknown_predecessor = False
         for dep in incoming[activity_id]:
             predecessor_id = dep["predecessor_activity_id"]
             predecessor = calculated.get(predecessor_id)
             if predecessor is None:
+                continue
+            if (
+                not has_actual_progress
+                and predecessor["forecast_status"] in {
+                    "NOT_STARTED_OVERDUE", "BLOCKED_BY_UNKNOWN_PREDECESSOR"
+                }
+            ):
+                blocked_by_unknown_predecessor = True
                 continue
             relation = (dep["relation_type"] or "finish_to_start").lower().replace("-", "_")
             lag = int(dep["lag_days"] or 0)
@@ -231,9 +241,35 @@ def calculate_schedule(
             required_finish = finish_date(required_start, duration, holidays)
 
         baseline_finish_for_delay = baseline_finish
+        overdue_days = 0
+        if blocked_by_unknown_predecessor:
+            required_start = None
+            required_finish = None
+            forecast_status = "BLOCKED_BY_UNKNOWN_PREDECESSOR"
+        elif remaining <= 0:
+            forecast_status = "COMPLETED"
+        elif has_actual_progress:
+            forecast_status = "IN_PROGRESS"
+        elif (
+            baseline_finish_for_delay is not None
+            and baseline_finish_for_delay < as_of
+            and (required_start is None or required_start <= as_of)
+        ):
+            forecast_status = "NOT_STARTED_OVERDUE"
+            overdue_days = max(0, day_index(baseline_finish_for_delay, as_of, holidays))
+            required_start = None
+            required_finish = None
+        elif required_start is not None and required_start > as_of:
+            forecast_status = "RESCHEDULED"
+        elif baseline_start is not None and baseline_start > as_of:
+            forecast_status = "NOT_STARTED"
+        else:
+            forecast_status = "NOT_STARTED"
+
         delay_days = (
             max(0, day_index(baseline_finish_for_delay, required_finish, holidays))
             if required_finish and baseline_finish_for_delay
+            else overdue_days if forecast_status == "NOT_STARTED_OVERDUE"
             else max(0, int(row["delay_days"] or 0))
         )
         calculated[activity_id] = {
@@ -246,6 +282,8 @@ def calculate_schedule(
             "forecast_finish": required_finish,
             "delay_days": delay_days,
             "remaining_qty": remaining,
+            "forecast_status": forecast_status,
+            "overdue_days": overdue_days,
         }
 
     if persist:
