@@ -36,9 +36,13 @@ def test_schedule_propagates_actual_delay_through_finish_to_start_chain(tmp_path
         """,
         [(second, first, 0), (third, second, 0)],
     )
-    conn.execute(
+    conn.executemany(
         "INSERT INTO activity_daily_actual(activity_id,actual_date,quantity,source) VALUES(?,?,?,'MANUAL')",
-        (first, "2026-10-04", 10),
+        [
+            (first, "2026-10-04", 10),
+            (second, "2026-10-07", 10),
+            (third, "2026-10-09", 10),
+        ],
     )
 
     result = calculate_schedule(conn, 1, as_of=date(2026, 10, 9))
