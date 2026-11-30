@@ -37,6 +37,7 @@ from .services.control import activity_control, update_activity_rollup
 from .services.dates import format_date, normalize_date
 from .services.forecast import calculate_schedule, forecast_finance
 from .services.dynamic_critical_path import calculate_dynamic_critical_path
+from .services.delay_analysis import analyze_project_delay
 from .services.schedule_analysis import analyze_critical_path
 from .services.schedule_baseline import (
     compare_schedule_to_baseline,
@@ -261,6 +262,121 @@ class DynamicCriticalPathDialog(QDialog):
                     )
                 self.table.setItem(index, column, item)
         self.table.setSortingEnabled(True)
+
+
+
+class ProjectDelayAnalysisDialog(QDialog):
+    SIGNAL_LABELS = {
+        "COMPLETED_LATE": "تکمیل واقعی دیرتر از خط مبنا",
+        "REMAINING_WORK_FORECAST_LATE": "پیش‌بینی تأخیر ناشی از مانده کار",
+        "NOT_STARTED_OVERDUE": "شروع‌نشده و سررسید گذشته",
+        "PROJECTED_FINISH_LATE": "پایان پیش‌بینی‌شده دیرتر از خط مبنا",
+        "DEPENDENCY_SEQUENCE_WARNING": "هشدار توالی پیش‌نیاز",
+        "FORECAST_UNCERTAIN": "پیش‌بینی نامطمئن",
+        "NO_FINISH_DELAY_IDENTIFIED": "تأخیر پایان شناسایی نشد",
+        "ADDED_AFTER_BASELINE": "فعالیت خارج از خط مبنای انتخابی",
+    }
+
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل تأخیر نسبت به خط مبنای مصوب")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1500, 780)
+        root = QVBoxLayout(self)
+
+        baseline_finish = report.get("baseline_project_finish")
+        project_finish = report.get("project_finish")
+        known_finish = report.get("known_project_finish")
+        if report.get("project_finish_indeterminate"):
+            finish_text = (
+                "نامشخص؛ پایان شبکه قابل محاسبه: "
+                + (format_date(known_finish) if known_finish else "—")
+            )
+        else:
+            finish_text = format_date(project_finish) if project_finish else "—"
+        variance = report.get("project_finish_variance_calendar_days")
+        if variance is None:
+            variance_text = "نامشخص"
+        elif variance > 0:
+            variance_text = f"{variance} روز تقویمی تأخیر"
+        elif variance < 0:
+            variance_text = f"{abs(variance)} روز تقویمی جلوتر"
+        else:
+            variance_text = "بدون انحراف"
+        summary = QLabel(
+            f"خط مبنا: {report.get('baseline_name', '—')}    "
+            f"تاریخ تحلیل: {format_date(report.get('as_of'))}    "
+            f"پایان مبنا: {format_date(baseline_finish) if baseline_finish else '—'}    "
+            f"پایان پیش‌بینی: {finish_text}    "
+            f"انحراف پایان پروژه: {variance_text}"
+        )
+        summary.setWordWrap(True)
+        summary.setStyleSheet(
+            "background:#EEF4F8;color:#29445A;border:1px solid #D5E2EA;"
+            "border-radius:6px;padding:8px 10px;"
+        )
+        root.addWidget(summary)
+
+        note = QLabel(
+            "این گزارش انحراف فعالیت‌ها و مصرف شناوری را نشان می‌دهد. اعداد «سهم تأخیر» "
+            "به‌صورت جمع‌پذیر تفسیر نمی‌شوند؛ فعالیت‌های موازی ممکن است هم‌زمان تأخیر داشته باشند. "
+            "مسئولیت قراردادی پیمانکار یا کارفرما از این داده‌ها استنتاج نمی‌شود و نیازمند "
+            "ثبت مستند علت، مسئولیت، مکاتبات و تمدیدهای مجاز است."
+        )
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            [
+                "ردیف", "شرح فعالیت", "وضعیت", "پایان خط مبنا",
+                "پایان واقعی / پیش‌بینی", "انحراف (روز تقویمی)",
+                "شناوری مبنا", "شناوری باقی‌مانده", "سیگنال تأخیر",
+                "اثر بالقوه بر پایان پروژه",
+            ],
+        )
+        self.table.setSortingEnabled(False)
+        rows = list(report.get("activities", []))
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            status = DynamicCriticalPathDialog.STATUS_LABELS.get(
+                row.get("forecast_status"), row.get("forecast_status") or "—"
+            )
+            finish = (
+                row.get("actual_finish")
+                if row.get("forecast_status") == "COMPLETED"
+                else row.get("earliest_finish")
+            )
+            variance = row.get("finish_variance_calendar_days")
+            float_value = row.get("baseline_total_float_days")
+            remaining_float = row.get("remaining_baseline_float_days")
+            values = [
+                row.get("row_no") if row.get("row_no") is not None else row.get("id"),
+                row.get("title") or "",
+                status,
+                format_date(row.get("baseline_finish")) if row.get("baseline_finish") else "—",
+                format_date(finish) if finish else "—",
+                str(variance) if variance is not None else "—",
+                str(float_value) if float_value is not None else "—",
+                str(remaining_float) if remaining_float is not None else "—",
+                self.SIGNAL_LABELS.get(row.get("delay_signal"), row.get("delay_signal") or "—"),
+                "بله" if row.get("potential_project_impact") else "خیر",
+            ]
+            for column, value in enumerate(values):
+                item = _CriticalPathTableItem(str(value))
+                if column == 0:
+                    item.setData(Qt.UserRole, int(value))
+                elif column == 5:
+                    item.setData(Qt.UserRole, variance if variance is not None else -10**9)
+                elif column in (6, 7):
+                    numeric = float_value if column == 6 else remaining_float
+                    item.setData(Qt.UserRole, numeric if numeric is not None else -10**9)
+                self.table.setItem(index, column, item)
+        self.table.setSortingEnabled(True)
+        root.addWidget(self.table, 1)
+
+
 
 
 class RecordDialog(QDialog):
@@ -1246,6 +1362,9 @@ class ActivityPage(RecordPage):
         self.baseline_compare_button = QPushButton("مقایسه با خط مبنا")
         self.baseline_compare_button.clicked.connect(self.show_baseline_comparison)
         self.layout().itemAt(2).layout().addWidget(self.baseline_compare_button)
+        self.delay_analysis_button = QPushButton("تحلیل تأخیر پروژه")
+        self.delay_analysis_button.clicked.connect(self.show_delay_analysis)
+        self.layout().itemAt(2).layout().addWidget(self.delay_analysis_button)
         self.daily_plan_button = QPushButton("مدیریت برنامه روزانه")
         self.daily_plan_button.clicked.connect(self.manage_daily_plan)
         self.layout().itemAt(2).layout().addWidget(self.daily_plan_button)
@@ -1374,6 +1493,47 @@ class ActivityPage(RecordPage):
             )
             return
         dialog = DynamicCriticalPathDialog(result, self)
+        dialog.exec()
+
+    def show_delay_analysis(self):
+        conn = connect()
+        try:
+            baselines = list_schedule_baselines(conn, self.project_id)
+            if not baselines:
+                QMessageBox.information(
+                    self,
+                    "تحلیل تأخیر پروژه",
+                    "برای تحلیل تأخیر ابتدا باید خط مبنای مصوب ثبت شود.",
+                )
+                return
+            labels = [
+                f"{item['name']} | {item['created_at']} | {item['activity_count']} فعالیت"
+                for item in baselines
+            ]
+            selected, accepted = QInputDialog.getItem(
+                self, "انتخاب خط مبنا", "نسخه مبنای مقایسه:", labels, 0, False
+            )
+            if not accepted:
+                return
+            baseline = baselines[labels.index(selected)]
+            report = analyze_project_delay(
+                conn, baseline["id"], as_of=date.today()
+            )
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "تحلیل تأخیر پروژه", str(error))
+            return
+        finally:
+            conn.close()
+
+        if report.get("cycle"):
+            QMessageBox.warning(
+                self,
+                "خطای تحلیل تأخیر",
+                "در شبکه برنامه یا روابط جاری چرخه وجود دارد؛ تحلیل قابل محاسبه نیست. "
+                + "، ".join(report.get("cycle_titles", [])),
+            )
+            return
+        dialog = ProjectDelayAnalysisDialog(report, self)
         dialog.exec()
 
     def show_baseline_critical_path(self):
