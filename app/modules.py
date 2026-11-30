@@ -40,6 +40,7 @@ from .services.forecast import calculate_schedule, forecast_finance
 from .services.dynamic_critical_path import calculate_dynamic_critical_path
 from .services.delay_analysis import analyze_project_delay
 from .services.delay_event_impact import analyze_delay_event_impact
+from .services.delay_event_concurrency import analyze_delay_event_concurrency
 from .services.delay_events import (
     CAUSE_CATEGORIES,
     EVENT_STATUSES,
@@ -427,8 +428,9 @@ class DelayEventRegisterDialog(QDialog):
         self.edit_button = QPushButton("ویرایش رویداد")
         self.history_button = QPushButton("سابقه تغییرات")
         self.impact_button = QPushButton("تحلیل اثر زمانی رویداد")
+        self.concurrency_button = QPushButton("بررسی هم‌زمانی رویدادها")
         self.refresh_button = QPushButton("بروزرسانی")
-        for button in (self.add_button, self.edit_button, self.history_button, self.impact_button, self.refresh_button):
+        for button in (self.add_button, self.edit_button, self.history_button, self.impact_button, self.concurrency_button, self.refresh_button):
             actions.addWidget(button)
         actions.addStretch()
         root.addLayout(actions)
@@ -443,6 +445,7 @@ class DelayEventRegisterDialog(QDialog):
         self.edit_button.clicked.connect(self.edit_event)
         self.history_button.clicked.connect(self.show_history)
         self.impact_button.clicked.connect(self.show_impact_analysis)
+        self.concurrency_button.clicked.connect(self.show_concurrency_analysis)
         self.refresh_button.clicked.connect(self.refresh)
         self.table.cellDoubleClicked.connect(lambda _row, _column: self.edit_event())
         self.refresh()
@@ -584,6 +587,18 @@ class DelayEventRegisterDialog(QDialog):
         dialog = DelayEventImpactDialog(report, self)
         dialog.exec()
 
+    def show_concurrency_analysis(self):
+        conn = connect()
+        try:
+            report = analyze_delay_event_concurrency(conn, self.project_id)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "بررسی هم‌زمانی رویدادها", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = DelayEventConcurrencyDialog(report, self)
+        dialog.exec()
+
     def show_history(self):
         record = self._selected_event()
         if record is None:
@@ -669,6 +684,116 @@ class DelayEventImpactDialog(QDialog):
             for column, value in enumerate(values):
                 self.table.setItem(index, column, QTableWidgetItem(str(value)))
         root.addWidget(self.table, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        root.addWidget(buttons)
+
+
+class DelayEventConcurrencyDialog(QDialog):
+    CLASSIFICATION_LABELS = {
+        "INSUFFICIENT_DATA_FOR_TIA_COMPARISON": "اطلاعات ناکافی برای مقایسه TIA",
+        "SAME_ACTIVITY_OVERLAP_REQUIRES_RECONCILIATION": "هم‌پوشانی روی یک فعالیت؛ نیازمند رفع تداخل",
+        "NON_COMPARABLE_BASELINES": "خط مبناهای غیرقابل مقایسه",
+        "POTENTIAL_CONCURRENT_SCHEDULE_IMPACT": "اثر بالقوه هم‌زمان بر پایان پروژه",
+        "ONLY_ONE_INDEPENDENT_PROJECT_FINISH_EFFECT": "اثر مستقل فقط برای یک رویداد",
+        "NO_INDEPENDENT_PROJECT_FINISH_DELAY_IDENTIFIED": "اثر مستقل بر پایان پروژه شناسایی نشد",
+    }
+
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("بررسی هم‌زمانی رویدادهای تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1450, 760)
+        root = QVBoxLayout(self)
+
+        summary = QLabel(
+            f"تاریخ تحلیل: {format_date(report.get('as_of'))}    "
+            f"رویدادهای قابل بررسی: {report.get('event_count', 0)}    "
+            f"زوج‌های دارای هم‌پوشانی: {report.get('overlap_pair_count', 0)}    "
+            f"پنجره‌های هم‌زمانی: {report.get('overlap_window_count', 0)}    "
+            f"رویدادهای ردشده کنارگذاشته‌شده: {report.get('excluded_rejected_count', 0)}"
+        )
+        summary.setWordWrap(True)
+        root.addWidget(summary)
+
+        note = QLabel(report.get("qualification", ""))
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        root.addWidget(QLabel("پنجره‌های زمانی که حداقل دو رویداد هم‌زمان فعال بوده‌اند"))
+        self.window_table = QTableWidget()
+        _configure_table(
+            self.window_table,
+            ["شروع هم‌پوشانی", "پایان هم‌پوشانی", "مدت (روز تقویمی)", "رویدادهای فعال"],
+        )
+        windows = report.get("overlap_windows", [])
+        self.window_table.setRowCount(len(windows))
+        for index, window in enumerate(windows):
+            event_text = "؛ ".join(
+                f"#{item['id']} {item['title']} — {item.get('activity_title') or 'فعالیت نامشخص'}"
+                for item in window.get("events", [])
+            )
+            values = [
+                format_date(window.get("start_date")),
+                format_date(window.get("end_date")),
+                window.get("calendar_days", 0),
+                event_text,
+            ]
+            for column, value in enumerate(values):
+                self.window_table.setItem(index, column, QTableWidgetItem(str(value)))
+        root.addWidget(self.window_table)
+
+        root.addWidget(QLabel("مقایسه زوجی رویدادهای هم‌پوشان"))
+        self.pair_table = QTableWidget()
+        _configure_table(
+            self.pair_table,
+            [
+                "رویداد اول / فعالیت",
+                "رویداد دوم / فعالیت",
+                "بازه هم‌پوشانی",
+                "روز تقویمی",
+                "اثر TIA مستقل (روز برنامه‌ای)",
+                "نتیجه غربالگری",
+                "ملاحظات",
+            ],
+        )
+        pairs = report.get("pairs", [])
+        self.pair_table.setRowCount(len(pairs))
+        for index, pair in enumerate(pairs):
+            effects = (
+                f"{pair.get('event_a_tia_days') if pair.get('event_a_tia_days') is not None else '—'} / "
+                f"{pair.get('event_b_tia_days') if pair.get('event_b_tia_days') is not None else '—'}"
+            )
+            values = [
+                f"#{pair['event_a_id']} {pair['event_a_title']} — {pair.get('event_a_activity') or 'نامشخص'}",
+                f"#{pair['event_b_id']} {pair['event_b_title']} — {pair.get('event_b_activity') or 'نامشخص'}",
+                f"{format_date(pair.get('overlap_start'))} تا {format_date(pair.get('overlap_end'))}",
+                pair.get("overlap_calendar_days", 0),
+                effects,
+                self.CLASSIFICATION_LABELS.get(
+                    pair.get("classification"), pair.get("classification", "—")
+                ),
+                pair.get("note", ""),
+            ]
+            for column, value in enumerate(values):
+                self.pair_table.setItem(index, column, QTableWidgetItem(str(value)))
+        root.addWidget(self.pair_table, 1)
+
+        unresolved = report.get("unresolved_events", [])
+        unresolved_label = QLabel(
+            "رویدادهای نیازمند تکمیل اطلاعات: "
+            + (
+                "؛ ".join(
+                    f"#{item['event_id']} {item['title']}: {item['reason']}"
+                    for item in unresolved
+                )
+                if unresolved else "ندارد"
+            )
+        )
+        unresolved_label.setWordWrap(True)
+        root.addWidget(unresolved_label)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
