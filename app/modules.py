@@ -1884,6 +1884,72 @@ class ActivityWorkspaceDialog(QDialog):
         self.refresh()
 
 
+class ScheduleToolsDialog(QDialog):
+    """Keep advanced scheduling actions available without crowding the daily workspace."""
+
+    TOOL_GROUPS = (
+        (
+            "برنامه‌ریزی و تقویم",
+            (
+                ("مدیریت پیش‌نیازها", "manage_dependencies"),
+                ("مدیریت برنامه روزانه", "manage_daily_plan"),
+                ("مدیریت تعطیلات", "manage_holidays"),
+            ),
+        ),
+        (
+            "تحلیل زمان‌بندی",
+            (
+                ("مسیر بحرانی پویا", "show_critical_path"),
+                ("CPM برنامه ثبت‌شده", "show_baseline_critical_path"),
+            ),
+        ),
+        (
+            "خط مبنا و کنترل تأخیر",
+            (
+                ("ثبت خط مبنای مصوب", "capture_schedule_baseline"),
+                ("مقایسه با خط مبنا", "show_baseline_comparison"),
+                ("تحلیل تأخیر پروژه", "show_delay_analysis"),
+                ("دفتر رویدادهای تأخیر", "show_delay_events"),
+            ),
+        ),
+    )
+
+    def __init__(self, activity_page, parent=None):
+        super().__init__(parent or activity_page)
+        self.setWindowTitle("ابزارهای زمان‌بندی و کنترل تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumWidth(430)
+        self.tool_buttons = {}
+
+        root = QVBoxLayout(self)
+        note = QLabel(
+            "ابزارهای تخصصی برنامه‌ریزی در این پنجره قرار دارند. "
+            "برای کار روزمره، فهرست فعالیت‌ها و پرونده هر فعالیت را استفاده کنید."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{MUTED};")
+        root.addWidget(note)
+
+        for group_title, tools in self.TOOL_GROUPS:
+            group = QGroupBox(group_title)
+            group_layout = QVBoxLayout(group)
+            for label, method_name in tools:
+                action = getattr(activity_page, method_name)
+                button = QPushButton(label)
+                button.setObjectName(f"schedule_tool_{method_name}")
+                button.setMinimumHeight(34)
+                button.clicked.connect(
+                    lambda _checked=False, callback=action: callback()
+                )
+                group_layout.addWidget(button)
+                self.tool_buttons[label] = button
+            root.addWidget(group)
+
+        close_button = QPushButton("بستن")
+        close_button.clicked.connect(self.accept)
+        root.addWidget(close_button)
+
+
 class ActivityPage(RecordPage):
     def __init__(self, title, progress_only=False, project_id=None):
         self.progress_only = progress_only
@@ -1925,33 +1991,12 @@ class ActivityPage(RecordPage):
         self.schedule_notice.setWordWrap(True)
         self.schedule_notice.setStyleSheet(f"color:{MUTED};")
         self.layout().insertWidget(1, self.schedule_notice)
-        self.dependency_button = QPushButton("مدیریت پیش‌نیازها")
-        self.dependency_button.clicked.connect(self.manage_dependencies)
-        self.layout().itemAt(2).layout().addWidget(self.dependency_button)
-        self.critical_path_button = QPushButton("مسیر بحرانی پویا")
-        self.critical_path_button.clicked.connect(self.show_critical_path)
-        self.layout().itemAt(2).layout().addWidget(self.critical_path_button)
-        self.baseline_critical_path_button = QPushButton("CPM برنامه ثبت‌شده")
-        self.baseline_critical_path_button.clicked.connect(self.show_baseline_critical_path)
-        self.layout().itemAt(2).layout().addWidget(self.baseline_critical_path_button)
-        self.holiday_button = QPushButton("مدیریت تعطیلات")
-        self.holiday_button.clicked.connect(self.manage_holidays)
-        self.layout().itemAt(2).layout().addWidget(self.holiday_button)
-        self.baseline_button = QPushButton("ثبت خط مبنای مصوب")
-        self.baseline_button.clicked.connect(self.capture_schedule_baseline)
-        self.layout().itemAt(2).layout().addWidget(self.baseline_button)
-        self.baseline_compare_button = QPushButton("مقایسه با خط مبنا")
-        self.baseline_compare_button.clicked.connect(self.show_baseline_comparison)
-        self.layout().itemAt(2).layout().addWidget(self.baseline_compare_button)
-        self.delay_analysis_button = QPushButton("تحلیل تأخیر پروژه")
-        self.delay_analysis_button.clicked.connect(self.show_delay_analysis)
-        self.layout().itemAt(2).layout().addWidget(self.delay_analysis_button)
-        self.delay_events_button = QPushButton("دفتر رویدادهای تأخیر")
-        self.delay_events_button.clicked.connect(self.show_delay_events)
-        self.layout().itemAt(2).layout().addWidget(self.delay_events_button)
-        self.daily_plan_button = QPushButton("مدیریت برنامه روزانه")
-        self.daily_plan_button.clicked.connect(self.manage_daily_plan)
-        self.layout().itemAt(2).layout().addWidget(self.daily_plan_button)
+        self.schedule_tools_button = QPushButton("ابزارهای زمان‌بندی و کنترل تأخیر")
+        self.schedule_tools_button.setToolTip(
+            "مدیریت پیش‌نیازها، تقویم، خط مبنا، مسیر بحرانی و رویدادهای تأخیر"
+        )
+        self.schedule_tools_button.clicked.connect(self.open_schedule_tools)
+        self.layout().itemAt(2).layout().addWidget(self.schedule_tools_button)
         if progress_only:
             self.add_button.hide()
             self.edit_button.hide()
@@ -2055,6 +2100,10 @@ class ActivityPage(RecordPage):
         dialog = ActivityWorkspaceDialog(activity_id, self.project_id, self)
         dialog.exec()
         self.refresh(recalculate_schedule=False)
+
+    def open_schedule_tools(self):
+        dialog = ScheduleToolsDialog(self, self)
+        dialog.exec()
 
     def show_critical_path(self):
         conn = connect()
