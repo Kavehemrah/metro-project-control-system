@@ -223,6 +223,29 @@ def analyze_project_delay(
             "responsibility_assessment": "NOT_ASSESSED",
         })
 
+    project_delay_events = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT id, title, description, cause_category, responsible_party,
+                   affected_activity_id, start_date, end_date, notice_date,
+                   notice_reference, evidence_reference, claimed_impact_days,
+                   assessed_impact_days, approved_eot_days, status
+            FROM delay_event
+            WHERE project_id=?
+            ORDER BY start_date, id
+            """,
+            (project_id,),
+        ).fetchall()
+    ]
+    events_by_activity = {}
+    for event in project_delay_events:
+        activity_id = event.get("affected_activity_id")
+        if activity_id is not None:
+            events_by_activity.setdefault(int(activity_id), []).append(event)
+    for item in results:
+        item["delay_events"] = events_by_activity.get(int(item["id"]), [])
+
     known_finish = parse_date(dynamic.get("known_project_finish"))
     project_finish = parse_date(dynamic.get("project_finish"))
     project_variance = (
@@ -259,6 +282,7 @@ def analyze_project_delay(
         "dependency_violations": dynamic.get("dependency_violations", []),
         "activities": results,
         "delayed_activities": delayed,
+        "delay_events": project_delay_events,
         "responsibility_assessment": "NOT_ASSESSED",
         "responsibility_note": (
             "Schedule variance is not a contractual responsibility finding. "
