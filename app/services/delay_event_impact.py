@@ -11,7 +11,7 @@ import math
 import sqlite3
 
 from app.services.schedule_analysis import analyze_critical_path
-from app.services.work_calendar import day_index, parse_date, shift_days
+from app.services.work_calendar import day_index, normalize_workday, parse_date, shift_days
 
 
 def analyze_delay_event_impact(conn: sqlite3.Connection, event_id: int) -> dict:
@@ -129,8 +129,9 @@ def analyze_delay_event_impact(conn: sqlite3.Connection, event_id: int) -> dict:
             if impact_mode == "DURATION_EXTENSION":
                 item["duration_days"] += applied_days
             else:
+                normalized_start = normalize_workday(item["start_date"], holidays)
                 item["start_date"] = shift_days(
-                    item["start_date"], applied_days, holidays
+                    normalized_start, applied_days, holidays
                 ).isoformat()
         impacted_activities.append(item)
 
