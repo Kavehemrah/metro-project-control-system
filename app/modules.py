@@ -275,6 +275,7 @@ class ProjectDelayAnalysisDialog(QDialog):
         "FORECAST_UNCERTAIN": "پیش‌بینی نامطمئن",
         "NO_FINISH_DELAY_IDENTIFIED": "تأخیر پایان شناسایی نشد",
         "ADDED_AFTER_BASELINE": "فعالیت خارج از خط مبنای انتخابی",
+        "REMOVED_AFTER_BASELINE": "فعالیت حذف‌شده پس از خط مبنا",
     }
 
     def __init__(self, report, parent=None):
@@ -340,8 +341,12 @@ class ProjectDelayAnalysisDialog(QDialog):
         rows = list(report.get("activities", []))
         self.table.setRowCount(len(rows))
         for index, row in enumerate(rows):
-            status = DynamicCriticalPathDialog.STATUS_LABELS.get(
-                row.get("forecast_status"), row.get("forecast_status") or "—"
+            status = (
+                "حذف‌شده پس از خط مبنا"
+                if row.get("forecast_status") == "REMOVED"
+                else DynamicCriticalPathDialog.STATUS_LABELS.get(
+                    row.get("forecast_status"), row.get("forecast_status") or "—"
+                )
             )
             finish = (
                 row.get("actual_finish")
