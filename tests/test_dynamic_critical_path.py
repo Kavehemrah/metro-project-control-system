@@ -256,7 +256,7 @@ def test_fs_after_actual_completion_on_holiday_uses_next_project_day(tmp_path):
     _actual(conn, predecessor, "2026-10-16", 10)
     _dependency(conn, successor, predecessor, "FS")
 
-    result = calculate_dynamic_critical_path(conn, as_of=date(2026, 10, 15))
+    result = calculate_dynamic_critical_path(conn, as_of=date(2026, 10, 16))
     by_id = {item["id"]: item for item in result["activities"]}
     conn.close()
 
