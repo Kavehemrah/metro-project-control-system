@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -21,9 +21,7 @@ def _activity(
     baseline_actual=0,
 ):
     if finish is None:
-        finish = (
-            date.fromisoformat(start) + __import__("datetime").timedelta(days=duration - 1)
-        ).isoformat()
+        finish = (date.fromisoformat(start) + timedelta(days=duration - 1)).isoformat()
     return conn.execute(
         """
         INSERT INTO activity(
@@ -63,8 +61,8 @@ def test_completed_predecessor_uses_actual_finish_and_successor_chain(tmp_path):
     conn = connect(tmp_path / "completed-chain.db")
     _project(conn)
     first = _activity(conn, "Completed", "2026-10-01", "2026-10-10", 10)
-    second = _activity(conn, "Next", "2026-10-01", "2026-10-25", 3)
-    third = _activity(conn, "Last", "2026-10-01", "2026-10-25", 2)
+    second = _activity(conn, "Next", "2026-10-16", "2026-10-18", 3)
+    third = _activity(conn, "Last", "2026-10-16", "2026-10-17", 2)
     _actual(conn, first, "2026-10-12", 10)
     _dependency(conn, second, first, "FS")
     _dependency(conn, third, second, "FS")
@@ -235,4 +233,49 @@ def test_unknown_finish_on_completed_activity_is_not_invented(tmp_path):
     assert item["forecast_status"] == "COMPLETED"
     assert item["uncertain"] is True
     assert item["earliest_finish"] is None
+    assert result["project_finish"] is None
+
+
+
+def test_fs_after_actual_completion_on_holiday_uses_next_project_day(tmp_path):
+    conn = connect(tmp_path / "actual-holiday-finish.db")
+    _project(conn)
+    predecessor = _activity(
+        conn, "Completed on holiday", "2026-10-01", "2026-10-10",
+        duration=10, quantity=10,
+    )
+    successor = _activity(
+        conn, "Successor", "2026-10-16", "2026-10-18",
+        duration=3, quantity=10,
+    )
+    conn.execute(
+        "INSERT INTO calendar_holiday(project_id,holiday_date,title) "
+        "VALUES(1,'2026-10-16','Project holiday')"
+    )
+    _actual(conn, predecessor, "2026-10-16", 10)
+    _dependency(conn, successor, predecessor, "FS")
+
+    result = calculate_dynamic_critical_path(conn, as_of=date(2026, 10, 15))
+    by_id = {item["id"]: item for item in result["activities"]}
+    conn.close()
+
+    assert by_id[predecessor]["earliest_finish"] == date(2026, 10, 16)
+    assert by_id[successor]["earliest_start"] == date(2026, 10, 17)
+
+
+def test_partial_imported_actual_without_dated_history_is_uncertain(tmp_path):
+    conn = connect(tmp_path / "imported-partial-actual.db")
+    _project(conn)
+    activity = _activity(
+        conn, "Partially complete import", "2026-10-16", "2026-10-18",
+        duration=3, quantity=10, baseline_actual=4,
+    )
+
+    result = calculate_dynamic_critical_path(conn, as_of=date(2026, 10, 15))
+    item = result["activities"][0]
+    conn.close()
+
+    assert item["uncertain"] is True
+    assert item["uncertainty_reason"] == "IMPORTED_ACTUAL_WITHOUT_DATED_HISTORY"
+    assert item["earliest_start"] is None
     assert result["project_finish"] is None
