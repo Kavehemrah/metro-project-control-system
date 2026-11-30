@@ -92,3 +92,40 @@ def test_unknown_overdue_activity_keeps_project_finish_indeterminate(tmp_path):
     assert report["project_finish"] is None
     assert item["delay_signal"] == "NOT_STARTED_OVERDUE"
     assert item["finish_variance_calendar_days"] is None
+
+
+def test_project_delay_analysis_includes_linked_documented_events(tmp_path):
+    from app.services.delay_events import create_delay_event
+
+    conn = connect(tmp_path / "delay-events-linked.db")
+    _project(conn)
+    activity = _activity(conn, "Track access", "2026-10-01", "2026-10-05")
+    baseline_id = create_schedule_baseline(conn, 1, "Approved")
+    create_delay_event(
+        conn,
+        1,
+        {
+            "title": "عدم تحویل جبهه کاری",
+            "description": "ثبت واقعه برای بررسی اثر زمانی",
+            "cause_category": "دسترسی به جبهه کار",
+            "responsible_party": "نامشخص",
+            "affected_activity_id": activity,
+            "start_date": "2026-10-02",
+            "end_date": "2026-10-04",
+            "notice_date": "2026-10-02",
+            "notice_reference": "نامه ۲۱",
+            "evidence_reference": "صورتجلسه ۸",
+            "claimed_impact_days": 3,
+            "assessed_impact_days": None,
+            "approved_eot_days": None,
+            "status": "در دست بررسی",
+            "assessment_notes": "",
+        },
+    )
+
+    report = analyze_project_delay(conn, baseline_id, as_of=date(2026, 10, 3))
+    conn.close()
+
+    assert len(report["delay_events"]) == 1
+    assert report["activities"][0]["delay_events"][0]["title"] == "عدم تحویل جبهه کاری"
+    assert report["activities"][0]["delay_events"][0]["responsible_party"] == "نامشخص"
