@@ -34,6 +34,10 @@ RESPONSIBLE_PARTIES = (
     "شخص ثالث",
     "مشترک",
 )
+IMPACT_MODES = {
+    "DURATION_EXTENSION": "افزایش مدت فعالیت",
+    "START_DELAY": "تعویق شروع فعالیت",
+}
 EVENT_STATUSES = (
     "باز",
     "در دست بررسی",
@@ -67,6 +71,10 @@ def _validated_values(values):
     data["responsible_party"] = str(data.get("responsible_party") or "نامشخص")
     if data["responsible_party"] not in RESPONSIBLE_PARTIES:
         raise ValueError("عامل منتسب معتبر نیست.")
+
+    data["impact_mode"] = str(data.get("impact_mode") or "DURATION_EXTENSION")
+    if data["impact_mode"] not in IMPACT_MODES:
+        raise ValueError("نوع اثر زمانی رویداد معتبر نیست.")
 
     data["status"] = str(data.get("status") or "باز")
     if data["status"] not in EVENT_STATUSES:
@@ -170,7 +178,7 @@ def create_delay_event(conn, project_id: int, values: dict) -> int:
         "title", "description", "cause_category", "responsible_party",
         "affected_activity_id", "start_date", "end_date", "notice_date",
         "notice_reference", "evidence_reference", "claimed_impact_days",
-        "assessed_impact_days", "approved_eot_days", "impact_baseline_id", "status", "assessment_notes",
+        "assessed_impact_days", "approved_eot_days", "impact_baseline_id", "impact_mode", "status", "assessment_notes",
     ]
     cursor = conn.execute(
         f"INSERT INTO delay_event(project_id,{','.join(keys)}) "
