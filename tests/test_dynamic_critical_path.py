@@ -295,3 +295,30 @@ def test_dynamic_path_applies_positive_fs_lag(tmp_path):
 
     assert by_id[successor]["earliest_start"] == date(2026, 10, 20)
     assert by_id[successor]["earliest_finish"] == date(2026, 10, 21)
+
+
+
+def test_backward_pass_uses_actual_start_of_in_progress_successor(tmp_path):
+    conn = connect(tmp_path / "started-successor-ss.db")
+    _project(conn)
+    predecessor = _activity(
+        conn, "Not started predecessor", "2026-10-16", "2026-10-17",
+        duration=2, quantity=10,
+    )
+    successor = _activity(
+        conn, "Already started successor", "2026-10-01", "2026-10-30",
+        duration=30, quantity=10, daily_target=1,
+    )
+    _actual(conn, successor, "2026-10-10", 1)
+    _dependency(conn, successor, predecessor, "SS")
+
+    result = calculate_dynamic_critical_path(conn, as_of=date(2026, 10, 15))
+    by_id = {item["id"]: item for item in result["activities"]}
+    conn.close()
+
+    assert by_id[successor]["forecast_status"] == "IN_PROGRESS"
+    assert by_id[predecessor]["total_float_days"] < 0
+    assert any(
+        item["relation"] == "SS"
+        for item in by_id[successor]["dependency_violations"]
+    )
