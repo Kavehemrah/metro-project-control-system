@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from PySide6.QtCore import Qt
-from app.db import seed
+from app.db import get_active_project_id, seed
 from app.theme import NAV, apply_theme
 from app.ui import Dashboard
 from app.modules import (
@@ -34,6 +34,7 @@ class MainWindow(QMainWindow):
         self.resize(1440, 880)
         self.setMinimumSize(1080, 700)
         self.setLayoutDirection(Qt.RightToLeft)
+        self.project_id = get_active_project_id()
 
         root = QWidget()
         root.setObjectName("mainRoot")
@@ -79,17 +80,17 @@ class MainWindow(QMainWindow):
 
         stack = QStackedWidget()
         self.stack = stack
-        self.dashboard = Dashboard()
+        self.dashboard = Dashboard(self.project_id)
         stack.addWidget(self.dashboard)
-        stack.addWidget(ActivityPage("برنامه اجرایی"))
-        stack.addWidget(ActivityPage("پیشرفت فیزیکی", progress_only=True))
-        stack.addWidget(FinancePage())
-        stack.addWidget(ActivityCostResourcePage())
-        stack.addWidget(ResourcePage("منابع و ماشین‌آلات", "ماشین‌آلات"))
-        stack.addWidget(ResourcePage("نیروی انسانی", "نیروی انسانی"))
-        stack.addWidget(ResourcePage("مصالح و انبار", "مصالح"))
-        stack.addWidget(RiskPage())
-        stack.addWidget(ReportsPage())
+        stack.addWidget(ActivityPage("برنامه اجرایی", project_id=self.project_id))
+        stack.addWidget(ActivityPage("پیشرفت فیزیکی", progress_only=True, project_id=self.project_id))
+        stack.addWidget(FinancePage(self.project_id))
+        stack.addWidget(ActivityCostResourcePage(self.project_id))
+        stack.addWidget(ResourcePage("منابع و ماشین‌آلات", "ماشین‌آلات", project_id=self.project_id))
+        stack.addWidget(ResourcePage("نیروی انسانی", "نیروی انسانی", project_id=self.project_id))
+        stack.addWidget(ResourcePage("مصالح و انبار", "مصالح", project_id=self.project_id))
+        stack.addWidget(RiskPage(self.project_id))
+        stack.addWidget(ReportsPage(self.project_id))
         stack.addWidget(SettingsPage(self.refresh_data))
 
         side.currentRowChanged.connect(stack.setCurrentIndex)

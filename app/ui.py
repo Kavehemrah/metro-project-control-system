@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QHeaderView,
 )
-from .db import connect
+from .db import connect, get_active_project_id
 from .services.control import critical_activities, project_progress_summary
 from .theme import ACCENT, BG as THEME_BG, MUTED as THEME_MUTED, NAV, TEXT as THEME_TEXT, font_family
 
@@ -124,8 +124,16 @@ class MiniChart(QWidget):
 
 
 class Dashboard(QWidget):
-    def __init__(self):
+    def __init__(self, project_id=None):
         super().__init__()
+        if project_id is None:
+            conn = connect()
+            try:
+                self.project_id = get_active_project_id(conn)
+            finally:
+                conn.close()
+        else:
+            self.project_id = int(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         page_layout = QVBoxLayout(self)
         page_layout.setContentsMargins(0, 0, 0, 0)
@@ -145,30 +153,34 @@ class Dashboard(QWidget):
 
         conn = connect()
         project = conn.execute(
-            "SELECT * FROM project WHERE id=1"
+            "SELECT * FROM project WHERE id=?", (self.project_id,)
         ).fetchone()
         kpi = conn.execute(
-            "SELECT * FROM kpi WHERE project_id=1"
+            "SELECT * FROM kpi WHERE project_id=? ORDER BY id DESC LIMIT 1",
+            (self.project_id,),
         ).fetchone()
         months = conn.execute(
-            "SELECT * FROM monthly_finance WHERE project_id=1 ORDER BY id"
+            "SELECT * FROM monthly_finance WHERE project_id=? ORDER BY id",
+            (self.project_id,),
         ).fetchall()
-        activities = critical_activities(conn, 1, limit=6)
+        activities = critical_activities(conn, self.project_id, limit=6)
         risks = conn.execute(
-            "SELECT * FROM risk WHERE project_id=1 ORDER BY score DESC"
+            "SELECT * FROM risk WHERE project_id=? ORDER BY score DESC",
+            (self.project_id,),
         ).fetchall()
         discrepancies = conn.execute(
             """
             SELECT * FROM discrepancy
-            WHERE project_id=1
+            WHERE project_id=?
             ORDER BY CASE severity
                 WHEN 'HIGH' THEN 0
                 WHEN 'MEDIUM' THEN 1
                 ELSE 2
             END, id
-            """
+            """,
+            (self.project_id,),
         ).fetchall()
-        live_progress = project_progress_summary(conn, 1)
+        live_progress = project_progress_summary(conn, self.project_id)
         actual_finance = conn.execute(
             """
             SELECT
@@ -176,8 +188,9 @@ class Dashboard(QWidget):
                 COALESCE(SUM(CASE WHEN entry_type='COST' THEN amount ELSE 0 END), 0) AS cost,
                 COUNT(*) AS entry_count
             FROM actual_finance_entry
-            WHERE project_id=1 AND source='MANUAL'
-            """
+            WHERE project_id=? AND source='MANUAL'
+            """,
+            (self.project_id,),
         ).fetchone()
         conn.close()
 

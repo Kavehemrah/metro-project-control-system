@@ -1,7 +1,6 @@
 import csv
 import sqlite3
 from datetime import date
-import shutil
 import zipfile
 from pathlib import Path
 
@@ -28,14 +27,30 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from .db import DB_PATH, connect
+from .db import DB_PATH, connect, get_active_project_id
 from .services.control import activity_control, update_activity_rollup
 from .services.dates import format_date, normalize_date
 from .services.forecast import calculate_schedule, forecast_finance
+from .services.dynamic_critical_path import calculate_dynamic_critical_path
+from .services.delay_analysis import analyze_project_delay
+from .services.delay_event_impact import analyze_delay_event_impact
+from .services.delay_event_concurrency import analyze_delay_event_concurrency
+from .services.delay_event_combined_impact import analyze_delay_event_combined_impact
+from .services.delay_events import (
+    CAUSE_CATEGORIES,
+    EVENT_STATUSES,
+    IMPACT_MODES,
+    RESPONSIBLE_PARTIES,
+    create_delay_event,
+    list_delay_event_history,
+    list_delay_events,
+    update_delay_event,
+)
 from .services.schedule_analysis import analyze_critical_path
 from .services.schedule_baseline import (
     compare_schedule_to_baseline,
@@ -51,6 +66,22 @@ from .services.activity_costs import (
 from .ui import BLUE, MUTED, TEXT
 
 
+def _resolve_project_id(project_id=None):
+    """Use the one project context shared by the application."""
+    if project_id is not None:
+        return int(project_id)
+    conn = connect()
+    try:
+        return get_active_project_id(conn)
+    finally:
+        conn.close()
+
+from .services.database_safety import (
+    create_database_backup,
+    restore_database_from_backup,
+)
+
+
 def _configure_table(table, headers):
     table.setColumnCount(len(headers))
     table.setHorizontalHeaderLabels(headers)
@@ -64,6 +95,844 @@ def _configure_table(table, headers):
     table.setWordWrap(False)
     table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
     table.verticalHeader().setDefaultSectionSize(36)
+
+
+class _CriticalPathTableItem(QTableWidgetItem):
+    def __lt__(self, other):
+        left = self.data(Qt.UserRole)
+        right = other.data(Qt.UserRole)
+        if left is not None and right is not None:
+            return left < right
+        return self.text() < other.text()
+
+
+class DynamicCriticalPathDialog(QDialog):
+    STATUS_LABELS = {
+        "COMPLETED": "تکمیل‌شده",
+        "IN_PROGRESS": "در حال اجرا",
+        "NOT_STARTED": "شروع‌نشده",
+        "RESCHEDULED": "زمان‌بندی مجدد",
+        "NOT_STARTED_OVERDUE": "عقب‌افتاده و بدون شروع",
+        "BLOCKED_BY_UNKNOWN_PREDECESSOR": "مسدود / پیش‌نیاز نامشخص",
+    }
+    UNCERTAINTY_LABELS = {
+        "OVERDUE_WITHOUT_ACTUAL_START": "فعالیت سررسید گذشته و فاقد شروع واقعی است",
+        "BLOCKED_BY_UNKNOWN_PREDECESSOR": "پیش‌نیاز دارای تاریخ پایان نامشخص است",
+        "UNKNOWN_PREDECESSOR": "حداقل یک پیش‌نیاز تاریخ پایان نامشخص دارد",
+        "COMPLETED_WITHOUT_ACTUAL_FINISH": "تاریخ تکمیل واقعی ثبت نشده است",
+        "ACTUAL_START_NOT_RECORDED": "پیشرفت ثبت شده اما تاریخ شروع واقعی موجود نیست",
+        "NO_PRODUCTIVITY_BASIS": "نرخ تولید برای برآورد مانده کار موجود نیست",
+        "IMPORTED_ACTUAL_WITHOUT_DATED_HISTORY": "پیشرفت تجمعی وارداتی فاقد سوابق تاریخ‌دار است",
+    }
+
+    def __init__(self, result, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل مسیر بحرانی پویا")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1420, 760)
+        self.rows = list(result.get("activities", []))
+
+        root = QVBoxLayout(self)
+        summary = QLabel()
+        summary.setWordWrap(True)
+        finish = result.get("project_finish")
+        known_finish = result.get("known_project_finish")
+        if result.get("project_finish_indeterminate"):
+            finish_text = (
+                "نامشخص؛ حداقل پایان شبکه قابل محاسبه: "
+                + (format_date(known_finish) if known_finish else "—")
+            )
+        else:
+            finish_text = format_date(finish) if finish else "—"
+        summary.setText(
+            f"تاریخ مبنا: {format_date(result.get('as_of'))}    "
+            f"پایان پیش‌بینی پروژه: {finish_text}    "
+            f"فعالیت بحرانی قطعی: {len(result.get('critical_activity_ids', []))}    "
+            f"فعالیت نامطمئن: {len(result.get('uncertain_activity_ids', []))}    "
+            f"مغایرت رابطه پیش‌نیازی: {len(result.get('dependency_violations', []))}"
+        )
+        summary.setStyleSheet(
+            "background:#EEF4F8;color:#29445A;border:1px solid #D5E2EA;"
+            "border-radius:6px;padding:8px 10px;"
+        )
+        root.addWidget(summary)
+
+        explanation = QLabel(
+            "این تحلیل بر مبنای عملکرد واقعی، مانده کار، نرخ تولید مشاهده‌شده و روابط پیش‌نیازی است. "
+            "برای فعالیت در حال اجرا، «شروع زودترین» تاریخ شروع کار باقی‌مانده است و شروع واقعی جداگانه نمایش داده می‌شود. "
+            "فعالیت‌های عقب‌افتاده‌ای که شروع واقعی ندارند و توالی‌های وابسته به آن‌ها تاریخ ساختگی نمی‌گیرند. "
+            "مسیر بحرانی قطعی فقط وقتی اعلام می‌شود که پایان تمام فعالیت‌های پروژه قابل برآورد باشد."
+        )
+        explanation.setWordWrap(True)
+        root.addWidget(explanation)
+
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("جستجو در ردیف یا شرح فعالیت")
+        filters.addWidget(self.search, 1)
+        self.status_filter = QComboBox()
+        self.status_filter.addItem("همه فعالیت‌ها", "all")
+        self.status_filter.addItem("بحرانی", "critical")
+        self.status_filter.addItem("دارای شناوری", "float")
+        self.status_filter.addItem("نامطمئن / مسدود", "uncertain")
+        self.status_filter.addItem("در حال اجرا", "in_progress")
+        self.status_filter.addItem("شروع‌نشده", "not_started")
+        self.status_filter.addItem("تکمیل‌شده", "completed")
+        filters.addWidget(self.status_filter)
+        root.addLayout(filters)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            [
+                "ردیف", "شرح فعالیت", "وضعیت", "مدت باقی‌مانده",
+                "شروع واقعی", "شروع زودترین", "پایان زودترین",
+                "شروع دیرترین", "پایان دیرترین",
+                "شناوری کل (روز برنامه‌ای)", "تحلیل", "ملاحظات",
+            ],
+        )
+        self.table.setSortingEnabled(True)
+        root.addWidget(self.table, 1)
+
+        self.search.textChanged.connect(self.refresh)
+        self.status_filter.currentIndexChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        query = self.search.text().strip().casefold()
+        selected = self.status_filter.currentData()
+        visible = []
+        for row in self.rows:
+            title = str(row.get("title") or "")
+            row_no = str(row.get("row_no") or "")
+            if query and query not in title.casefold() and query not in row_no.casefold():
+                continue
+            if selected == "critical" and not row.get("critical"):
+                continue
+            if selected == "float" and (
+                row.get("uncertain") or row.get("critical")
+                or row.get("total_float_days") is None
+                or row.get("total_float_days") <= 0
+            ):
+                continue
+            if selected == "uncertain" and not row.get("uncertain"):
+                continue
+            if selected == "in_progress" and row.get("forecast_status") != "IN_PROGRESS":
+                continue
+            if selected == "not_started" and row.get("forecast_status") not in (
+                "NOT_STARTED", "RESCHEDULED", "NOT_STARTED_OVERDUE"
+            ):
+                continue
+            if selected == "completed" and row.get("forecast_status") != "COMPLETED":
+                continue
+            visible.append(row)
+
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(visible))
+        for index, row in enumerate(visible):
+            status = self.STATUS_LABELS.get(
+                row.get("forecast_status"), row.get("forecast_status") or "—"
+            )
+            remaining = row.get("remaining_duration_days")
+            remaining_text = f"{remaining} روز" if remaining is not None else "—"
+            float_days = row.get("total_float_days")
+            float_text = str(float_days) if float_days is not None else "—"
+            if row.get("uncertain"):
+                analysis = "نامطمئن"
+            elif row.get("critical"):
+                analysis = "بحرانی"
+            elif row.get("critical_candidate"):
+                analysis = "نامزد بحرانی؛ پایان پروژه نامشخص"
+            else:
+                analysis = "دارای شناوری"
+            notes = []
+            if row.get("uncertainty_reason"):
+                notes.append(
+                    self.UNCERTAINTY_LABELS.get(
+                        row["uncertainty_reason"], row["uncertainty_reason"]
+                    )
+                )
+            if row.get("dependency_uncertain"):
+                notes.append("وابستگی به پیش‌نیاز نامطمئن")
+            if row.get("dependency_violations"):
+                notes.append(
+                    f"{len(row['dependency_violations'])} مغایرت رابطه پیش‌نیازی"
+                )
+            values = [
+                row.get("row_no") if row.get("row_no") is not None else row.get("id"),
+                row.get("title") or "",
+                status,
+                remaining_text,
+                format_date(row.get("actual_start")) if row.get("actual_start") else "—",
+                format_date(row.get("earliest_start")) if row.get("earliest_start") else "—",
+                format_date(row.get("earliest_finish")) if row.get("earliest_finish") else "—",
+                format_date(row.get("latest_start")) if row.get("latest_start") else "—",
+                format_date(row.get("latest_finish")) if row.get("latest_finish") else "—",
+                float_text,
+                analysis,
+                "؛ ".join(notes) if notes else "—",
+            ]
+            for column, value in enumerate(values):
+                item = _CriticalPathTableItem(str(value))
+                if column == 0:
+                    item.setData(Qt.UserRole, int(value))
+                elif column == 3:
+                    item.setData(Qt.UserRole, remaining if remaining is not None else -1)
+                elif column == 9:
+                    item.setData(Qt.UserRole, float_days if float_days is not None else -10**9)
+                elif column in (4, 5, 6, 7, 8):
+                    date_value = row.get((
+                        "actual_start", "earliest_start", "earliest_finish",
+                        "latest_start", "latest_finish",
+                    )[column - 4])
+                    item.setData(
+                        Qt.UserRole,
+                        date_value.toordinal() if date_value else -10**9,
+                    )
+                self.table.setItem(index, column, item)
+        self.table.setSortingEnabled(True)
+
+
+
+class ProjectDelayAnalysisDialog(QDialog):
+    SIGNAL_LABELS = {
+        "COMPLETED_LATE": "تکمیل واقعی دیرتر از خط مبنا",
+        "REMAINING_WORK_FORECAST_LATE": "پیش‌بینی تأخیر ناشی از مانده کار",
+        "NOT_STARTED_OVERDUE": "شروع‌نشده و سررسید گذشته",
+        "PROJECTED_FINISH_LATE": "پایان پیش‌بینی‌شده دیرتر از خط مبنا",
+        "DEPENDENCY_SEQUENCE_WARNING": "هشدار توالی پیش‌نیاز",
+        "FORECAST_UNCERTAIN": "پیش‌بینی نامطمئن",
+        "NO_FINISH_DELAY_IDENTIFIED": "تأخیر پایان شناسایی نشد",
+        "ADDED_AFTER_BASELINE": "فعالیت خارج از خط مبنای انتخابی",
+        "REMOVED_AFTER_BASELINE": "فعالیت حذف‌شده پس از خط مبنا",
+    }
+
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل تأخیر نسبت به خط مبنای مصوب")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1500, 780)
+        root = QVBoxLayout(self)
+
+        baseline_finish = report.get("baseline_project_finish")
+        project_finish = report.get("project_finish")
+        known_finish = report.get("known_project_finish")
+        if report.get("project_finish_indeterminate"):
+            finish_text = (
+                "نامشخص؛ پایان شبکه قابل محاسبه: "
+                + (format_date(known_finish) if known_finish else "—")
+            )
+        else:
+            finish_text = format_date(project_finish) if project_finish else "—"
+        variance = report.get("project_finish_variance_calendar_days")
+        if variance is None and report.get("project_finish_indeterminate"):
+            known_variance = report.get("known_project_finish_variance_calendar_days")
+            variance_text = (
+                f"حداقل {known_variance} روز تقویمی تأخیر در شبکه قابل محاسبه؛ "
+                "پایان قطعی پروژه نامشخص"
+                if known_variance is not None and known_variance > 0
+                else "نامشخص؛ بخشی از شبکه پایان قابل برآورد ندارد"
+            )
+        elif variance is None:
+            variance_text = "نامشخص"
+        elif variance > 0:
+            variance_text = f"{variance} روز تقویمی تأخیر"
+        elif variance < 0:
+            variance_text = f"{abs(variance)} روز تقویمی جلوتر"
+        else:
+            variance_text = "بدون انحراف"
+        summary = QLabel(
+            f"خط مبنا: {report.get('baseline_name', '—')}    "
+            f"تاریخ تحلیل: {format_date(report.get('as_of'))}    "
+            f"پایان مبنا: {format_date(baseline_finish) if baseline_finish else '—'}    "
+            f"پایان پیش‌بینی: {finish_text}    "
+            f"انحراف پایان پروژه: {variance_text}"
+        )
+        summary.setWordWrap(True)
+        summary.setStyleSheet(
+            "background:#EEF4F8;color:#29445A;border:1px solid #D5E2EA;"
+            "border-radius:6px;padding:8px 10px;"
+        )
+        root.addWidget(summary)
+
+        note = QLabel(
+            "این گزارش انحراف فعالیت‌ها و مصرف شناوری را نشان می‌دهد. اعداد «سهم تأخیر» "
+            "به‌صورت جمع‌پذیر تفسیر نمی‌شوند؛ فعالیت‌های موازی ممکن است هم‌زمان تأخیر داشته باشند. "
+            "رویدادهای ثبت‌شده در ستون مربوط صرفاً سوابق مستند هستند و اثر علّی یا روزهای قابل قبول "
+            "از آن‌ها به‌صورت خودکار استنتاج نمی‌شود. مسئولیت قراردادی پیمانکار یا کارفرما نیز نیازمند "
+            "بررسی مستند علت، مسئولیت، مکاتبات و تمدیدهای مجاز است."
+        )
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            [
+                "ردیف", "شرح فعالیت", "وضعیت", "پایان خط مبنا",
+                "پایان واقعی / پیش‌بینی", "انحراف (روز تقویمی)",
+                "شناوری مبنا", "شناوری باقی‌مانده", "سیگنال تأخیر",
+                "اثر بالقوه بر پایان پروژه", "رویدادهای ثبت‌شده",
+            ],
+        )
+        self.table.setSortingEnabled(False)
+        rows = list(report.get("activities", []))
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            status = (
+                "حذف‌شده پس از خط مبنا"
+                if row.get("forecast_status") == "REMOVED"
+                else DynamicCriticalPathDialog.STATUS_LABELS.get(
+                    row.get("forecast_status"), row.get("forecast_status") or "—"
+                )
+            )
+            finish = (
+                row.get("actual_finish")
+                if row.get("forecast_status") == "COMPLETED"
+                else row.get("earliest_finish")
+            )
+            variance = row.get("finish_variance_calendar_days")
+            float_value = row.get("baseline_total_float_days")
+            remaining_float = row.get("remaining_baseline_float_days")
+            values = [
+                row.get("row_no") if row.get("row_no") is not None else row.get("id"),
+                row.get("title") or "",
+                status,
+                format_date(row.get("baseline_finish")) if row.get("baseline_finish") else "—",
+                format_date(finish) if finish else "—",
+                str(variance) if variance is not None else "—",
+                str(float_value) if float_value is not None else "—",
+                str(remaining_float) if remaining_float is not None else "—",
+                self.SIGNAL_LABELS.get(row.get("delay_signal"), row.get("delay_signal") or "—"),
+                "بله" if row.get("potential_project_impact") else "خیر",
+                "؛ ".join("#{} {} ({})".format(event["id"], event["title"], event["status"]) for event in row.get("delay_events", [])) or "—",
+            ]
+            for column, value in enumerate(values):
+                item = _CriticalPathTableItem(str(value))
+                if column == 0:
+                    item.setData(Qt.UserRole, int(value))
+                elif column == 5:
+                    item.setData(Qt.UserRole, variance if variance is not None else -10**9)
+                elif column in (6, 7):
+                    numeric = float_value if column == 6 else remaining_float
+                    item.setData(Qt.UserRole, numeric if numeric is not None else -10**9)
+                self.table.setItem(index, column, item)
+        self.table.setSortingEnabled(True)
+        root.addWidget(self.table, 1)
+
+
+
+
+class DelayEventRegisterDialog(QDialog):
+    def __init__(self, project_id=None, parent=None):
+        super().__init__(parent)
+        self.project_id = _resolve_project_id(project_id)
+        self.setWindowTitle("دفتر ثبت رویدادهای تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1450, 720)
+        root = QVBoxLayout(self)
+        note = QLabel(
+            "این دفتر برای ثبت وقایع، مکاتبات و شواهد زمانی است. عامل منتسب و روزهای اثر، "
+            "اظهار یا ارزیابی ثبت‌شده‌اند و به‌تنهایی حکم مسئولیت قراردادی یا تمدید مدت نیستند. "
+            "هر ویرایش در سابقه تغییرات نگهداری می‌شود؛ حذف فیزیکی رویداد در نظر گرفته نشده است."
+        )
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        actions = QHBoxLayout()
+        self.add_button = QPushButton("ثبت رویداد جدید")
+        self.edit_button = QPushButton("ویرایش رویداد")
+        self.history_button = QPushButton("سابقه تغییرات")
+        self.impact_button = QPushButton("تحلیل اثر زمانی رویداد")
+        self.concurrency_button = QPushButton("بررسی هم‌زمانی رویدادها")
+        self.refresh_button = QPushButton("بروزرسانی")
+        for button in (self.add_button, self.edit_button, self.history_button, self.impact_button, self.concurrency_button, self.refresh_button):
+            actions.addWidget(button)
+        actions.addStretch()
+        root.addLayout(actions)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            ["شناسه", "عنوان رویداد", "فعالیت مرتبط", "خط مبنای پیش از رویداد", "مکانیزم اثر", "دسته علت", "عامل منتسب", "شروع", "پایان", "ادعای اثر (روز)", "ارزیابی (روز)", "تمدید مصوب (روز)", "وضعیت", "آخرین ویرایش"],
+        )
+        root.addWidget(self.table, 1)
+        self.add_button.clicked.connect(self.add_event)
+        self.edit_button.clicked.connect(self.edit_event)
+        self.history_button.clicked.connect(self.show_history)
+        self.impact_button.clicked.connect(self.show_impact_analysis)
+        self.concurrency_button.clicked.connect(self.show_concurrency_analysis)
+        self.refresh_button.clicked.connect(self.refresh)
+        self.table.cellDoubleClicked.connect(lambda _row, _column: self.edit_event())
+        self.refresh()
+
+    def _fields(self):
+        conn = connect()
+        try:
+            activities = conn.execute(
+                "SELECT id, row_no, title, position, zone FROM activity WHERE project_id=? ORDER BY row_no, id",
+                (self.project_id,),
+            ).fetchall()
+            baselines = conn.execute(
+                "SELECT id, name, created_at FROM schedule_baseline WHERE project_id=? ORDER BY id DESC",
+                (self.project_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        choices = [
+            (int(row["id"]), f"{row['row_no'] or row['id']} | {row['title'] or 'بدون شرح'} | {row['position'] or ''} {row['zone'] or ''}".strip())
+            for row in activities
+        ]
+        baseline_choices = [
+            (int(row["id"]), f"{row['name']} | {row['created_at']}")
+            for row in baselines
+        ]
+        return [
+            ("title", "عنوان رویداد *", "text", {}),
+            ("cause_category", "دسته علت *", "choice", {"choices": list(CAUSE_CATEGORIES)}),
+            ("description", "شرح واقعه و توالی رخدادها", "multiline", {"section": "شرح و ارتباط"}),
+            ("affected_activity_id", "فعالیت مرتبط", "activity", {"choices": choices, "section": "شرح و ارتباط"}),
+            ("impact_baseline_id", "خط مبنای به‌روزرسانی‌شده پیش از رویداد", "baseline", {"choices": baseline_choices, "section": "شرح و ارتباط", "hint": "برای TIA معتبر، این نسخه باید پیش از تاریخ شروع رویداد و ترجیحاً بلافاصله قبل از آن ثبت شده باشد."}),
+            ("impact_mode", "مکانیزم اثر بر فعالیت", "choice", {"choices": list(IMPACT_MODES.values()), "default": IMPACT_MODES["DURATION_EXTENSION"], "section": "شرح و ارتباط"}),
+            ("responsible_party", "عامل منتسب / مورد بررسی", "choice", {"choices": list(RESPONSIBLE_PARTIES), "default": "نامشخص", "section": "انتساب و زمان"}),
+            ("start_date", "تاریخ شروع", "date", {"section": "انتساب و زمان"}),
+            ("end_date", "تاریخ پایان", "date", {"section": "انتساب و زمان"}),
+            ("claimed_impact_days", "اثر زمانی ادعاشده (روز)", "number", {"minimum": 0, "maximum": 36500, "decimals": 1, "default": 0, "section": "انتساب و زمان"}),
+            ("notice_date", "تاریخ نامه / اخطار", "date", {"section": "مستندات"}),
+            ("notice_reference", "شماره نامه / مرجع مکاتبه", "text", {"section": "مستندات"}),
+            ("evidence_reference", "مرجع مستندات و فایل‌ها", "text", {"section": "مستندات", "hint": "شماره گزارش روزانه، صورتجلسه، نامه، عکس یا مسیر فایل را ثبت کنید."}),
+            ("assessed_impact_days", "اثر زمانی ارزیابی‌شده (روز)", "optional_number", {"section": "ارزیابی و وضعیت"}),
+            ("approved_eot_days", "تمدید مدت مصوب مرتبط (روز)", "optional_number", {"section": "ارزیابی و وضعیت"}),
+            ("status", "وضعیت بررسی", "choice", {"choices": list(EVENT_STATUSES), "default": "باز", "section": "ارزیابی و وضعیت"}),
+            ("assessment_notes", "ملاحظات ارزیابی و نتیجه بررسی", "multiline", {"section": "ارزیابی و وضعیت"}),
+        ]
+
+    def refresh(self):
+        conn = connect()
+        try:
+            self.records = list_delay_events(conn, self.project_id)
+        finally:
+            conn.close()
+        self.table.setRowCount(len(self.records))
+        for row_index, record in enumerate(self.records):
+            values = [
+                record["id"], record["title"], record["activity_title"] or "—",
+                record["impact_baseline_name"] or "—",
+                IMPACT_MODES.get(record["impact_mode"], "—"),
+                record["cause_category"], record["responsible_party"],
+                format_date(record["start_date"]) if record["start_date"] else "—",
+                format_date(record["end_date"]) if record["end_date"] else "—",
+                f"{record['claimed_impact_days']:g}",
+                "—" if record["assessed_impact_days"] is None else f"{record['assessed_impact_days']:g}",
+                "—" if record["approved_eot_days"] is None else f"{record['approved_eot_days']:g}",
+                record["status"], record["updated_at"],
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if column == 0:
+                    item.setData(Qt.UserRole, int(record["id"]))
+                self.table.setItem(row_index, column, item)
+        self.table.resizeColumnsToContents()
+
+    def _selected_event(self):
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.records):
+            QMessageBox.information(self, "انتخاب رویداد", "ابتدا یک رویداد را انتخاب کنید.")
+            return None
+        return self.records[row]
+
+    def _values(self, title, initial=None):
+        dialog = RecordDialog(title, self._fields(), initial, self)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        try:
+            values = dialog.values()
+        except ValueError as error:
+            QMessageBox.warning(self, "ورودی نامعتبر", str(error))
+            return None
+        if not values.get("title"):
+            QMessageBox.warning(self, "ورودی ناقص", "عنوان رویداد الزامی است.")
+            return None
+        return values
+
+    def add_event(self):
+        values = self._values("ثبت رویداد تأخیر")
+        if values is None:
+            return
+        conn = connect()
+        try:
+            create_delay_event(conn, self.project_id, values)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "ثبت رویداد", str(error))
+            return
+        finally:
+            conn.close()
+        self.refresh()
+
+    def edit_event(self):
+        record = self._selected_event()
+        if record is None:
+            return
+        initial = dict(record)
+        values = self._values("ویرایش رویداد تأخیر", initial)
+        if values is None:
+            return
+        conn = connect()
+        try:
+            update_delay_event(conn, self.project_id, record["id"], values)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "ویرایش رویداد", str(error))
+            return
+        finally:
+            conn.close()
+        self.refresh()
+
+    def show_impact_analysis(self):
+        record = self._selected_event()
+        if record is None:
+            return
+        conn = connect()
+        try:
+            report = analyze_delay_event_impact(conn, int(record["id"]))
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.information(self, "تحلیل اثر زمانی رویداد", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = DelayEventImpactDialog(report, self)
+        dialog.exec()
+
+    def show_concurrency_analysis(self):
+        conn = connect()
+        try:
+            report = analyze_delay_event_concurrency(conn, self.project_id)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "بررسی هم‌زمانی رویدادها", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = DelayEventConcurrencyDialog(report, self)
+        dialog.exec()
+
+    def show_history(self):
+        record = self._selected_event()
+        if record is None:
+            return
+        conn = connect()
+        try:
+            history = list_delay_event_history(conn, self.project_id, record["id"])
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "سابقه تغییرات", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"سابقه تغییرات رویداد {record['id']}")
+        dialog.setLayoutDirection(Qt.RightToLeft)
+        dialog.resize(950, 420)
+        layout = QVBoxLayout(dialog)
+        table = QTableWidget()
+        _configure_table(table, ["زمان ثبت", "نوع تغییر", "عنوان ثبت‌شده", "عامل منتسب", "وضعیت", "اثر ادعاشده (روز)"])
+        table.setRowCount(len(history))
+        import json
+        for index, entry in enumerate(history):
+            snapshot = json.loads(entry["snapshot_json"])
+            values = [entry["changed_at"], "ایجاد" if entry["action"] == "CREATED" else "ویرایش", snapshot.get("title"), snapshot.get("responsible_party"), snapshot.get("status"), snapshot.get("claimed_impact_days")]
+            for column, value in enumerate(values):
+                table.setItem(index, column, QTableWidgetItem(str(value if value is not None else "—")))
+        layout.addWidget(table)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+
+class DelayEventImpactDialog(QDialog):
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل اثر زمانی رویداد (TIA)")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1100, 650)
+        root = QVBoxLayout(self)
+
+        net_days = int(report["net_project_impact_scheduled_days"])
+        net_calendar = int(report["net_project_impact_calendar_days"])
+        absorbed = int(report["float_absorbed_days"])
+        summary = QLabel(
+            f"رویداد: {report['event_title']}    "
+            f"فعالیت متأثر: {report['affected_activity_title']}\n"
+            f"مکانیزم اثر: {report['impact_mode_label']}    "
+            f"مدت اعمال‌شده: {report['applied_impact_days']} روز برنامه‌ای\n"
+            f"خط مبنای پیش از رویداد: {report['baseline_name']} "
+            f"({report['baseline_created_at']})\n"
+            f"پایان شبکه بدون رویداد: {format_date(report['pre_event_project_finish'])}    "
+            f"پایان با اثر رویداد: {format_date(report['impacted_project_finish'])}\n"
+            f"اثر خالص بر پایان پروژه: {net_days} روز برنامه‌ای / {net_calendar} روز تقویمی    "
+            f"اثر جذب‌شده توسط شناوری شبکه: {absorbed} روز برنامه‌ای"
+        )
+        summary.setWordWrap(True)
+        root.addWidget(summary)
+
+        note = QLabel(
+            report["qualification"] + "\n" + report["rounding_note"]
+        )
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            ["فعالیت", "پایان بدون رویداد", "پایان با رویداد", "جابجایی (روز برنامه‌ای)", "بحرانی قبل", "بحرانی بعد"],
+        )
+        rows = report.get("activity_impacts", [])
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            values = [
+                row["title"],
+                format_date(row["before_finish"]),
+                format_date(row["after_finish"]),
+                row["finish_shift_days"],
+                "بله" if row["critical_before"] else "خیر",
+                "بله" if row["critical_after"] else "خیر",
+            ]
+            for column, value in enumerate(values):
+                self.table.setItem(index, column, QTableWidgetItem(str(value)))
+        root.addWidget(self.table, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        root.addWidget(buttons)
+
+
+class DelayEventConcurrencyDialog(QDialog):
+    CLASSIFICATION_LABELS = {
+        "INSUFFICIENT_DATA_FOR_TIA_COMPARISON": "اطلاعات ناکافی برای مقایسه TIA",
+        "SAME_ACTIVITY_OVERLAP_REQUIRES_RECONCILIATION": "هم‌پوشانی روی یک فعالیت؛ نیازمند رفع تداخل",
+        "NON_COMPARABLE_BASELINES": "خط مبناهای غیرقابل مقایسه",
+        "POTENTIAL_CONCURRENT_SCHEDULE_IMPACT": "اثر بالقوه هم‌زمان بر پایان پروژه",
+        "ONLY_ONE_INDEPENDENT_PROJECT_FINISH_EFFECT": "اثر مستقل فقط برای یک رویداد",
+        "NO_INDEPENDENT_PROJECT_FINISH_DELAY_IDENTIFIED": "اثر مستقل بر پایان پروژه شناسایی نشد",
+    }
+
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("بررسی هم‌زمانی رویدادهای تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1450, 760)
+        self.parent_report_as_of = report.get("as_of")
+        root = QVBoxLayout(self)
+
+        summary = QLabel(
+            f"تاریخ تحلیل: {format_date(report.get('as_of'))}    "
+            f"رویدادهای قابل بررسی: {report.get('event_count', 0)}    "
+            f"زوج‌های دارای هم‌پوشانی: {report.get('overlap_pair_count', 0)}    "
+            f"پنجره‌های هم‌زمانی: {report.get('overlap_window_count', 0)}    "
+            f"رویدادهای ردشده کنارگذاشته‌شده: {report.get('excluded_rejected_count', 0)}"
+        )
+        summary.setWordWrap(True)
+        root.addWidget(summary)
+
+        note = QLabel(report.get("qualification", ""))
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        root.addWidget(QLabel("پنجره‌های زمانی که حداقل دو رویداد هم‌زمان فعال بوده‌اند"))
+        self.window_table = QTableWidget()
+        _configure_table(
+            self.window_table,
+            ["شروع هم‌پوشانی", "پایان هم‌پوشانی", "مدت (روز تقویمی)", "رویدادهای فعال"],
+        )
+        self.windows = list(report.get("overlap_windows", []))
+        windows = self.windows
+        self.window_table.setRowCount(len(windows))
+        for index, window in enumerate(windows):
+            event_text = "؛ ".join(
+                f"#{item['id']} {item['title']} — {item.get('activity_title') or 'فعالیت نامشخص'}"
+                for item in window.get("events", [])
+            )
+            values = [
+                format_date(window.get("start_date")),
+                format_date(window.get("end_date")),
+                window.get("calendar_days", 0),
+                event_text,
+            ]
+            for column, value in enumerate(values):
+                self.window_table.setItem(index, column, QTableWidgetItem(str(value)))
+        root.addWidget(self.window_table)
+        self.combined_button = QPushButton("تحلیل ترکیبی پنجره منتخب")
+        self.combined_button.clicked.connect(self.show_combined_impact)
+        root.addWidget(self.combined_button)
+
+        root.addWidget(QLabel("مقایسه زوجی رویدادهای هم‌پوشان"))
+        self.pair_table = QTableWidget()
+        _configure_table(
+            self.pair_table,
+            [
+                "رویداد اول / فعالیت",
+                "رویداد دوم / فعالیت",
+                "بازه هم‌پوشانی",
+                "روز تقویمی",
+                "اثر TIA مستقل (روز برنامه‌ای)",
+                "نتیجه غربالگری",
+                "ملاحظات",
+            ],
+        )
+        pairs = report.get("pairs", [])
+        self.pair_table.setRowCount(len(pairs))
+        for index, pair in enumerate(pairs):
+            effects = (
+                f"{pair.get('event_a_tia_days') if pair.get('event_a_tia_days') is not None else '—'} / "
+                f"{pair.get('event_b_tia_days') if pair.get('event_b_tia_days') is not None else '—'}"
+            )
+            values = [
+                f"#{pair['event_a_id']} {pair['event_a_title']} — {pair.get('event_a_activity') or 'نامشخص'}",
+                f"#{pair['event_b_id']} {pair['event_b_title']} — {pair.get('event_b_activity') or 'نامشخص'}",
+                f"{format_date(pair.get('overlap_start'))} تا {format_date(pair.get('overlap_end'))}",
+                pair.get("overlap_calendar_days", 0),
+                effects,
+                self.CLASSIFICATION_LABELS.get(
+                    pair.get("classification"), pair.get("classification", "—")
+                ),
+                pair.get("note", ""),
+            ]
+            for column, value in enumerate(values):
+                self.pair_table.setItem(index, column, QTableWidgetItem(str(value)))
+        root.addWidget(self.pair_table, 1)
+
+        unresolved = report.get("unresolved_events", [])
+        unresolved_label = QLabel(
+            "رویدادهای نیازمند تکمیل اطلاعات: "
+            + (
+                "؛ ".join(
+                    f"#{item['event_id']} {item['title']}: {item['reason']}"
+                    for item in unresolved
+                )
+                if unresolved else "ندارد"
+            )
+        )
+        unresolved_label.setWordWrap(True)
+        root.addWidget(unresolved_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        root.addWidget(buttons)
+
+
+    def show_combined_impact(self):
+        row = self.window_table.currentRow()
+        if row < 0 or row >= len(self.windows):
+            QMessageBox.information(
+                self, "تحلیل ترکیبی", "ابتدا یک پنجره هم‌پوشانی را انتخاب کنید."
+            )
+            return
+        window = self.windows[row]
+        event_ids = list(window.get("event_ids", []))
+        if len(event_ids) < 2:
+            QMessageBox.information(
+                self, "تحلیل ترکیبی", "پنجره منتخب حداقل دو رویداد فعال ندارد."
+            )
+            return
+        conn = connect()
+        try:
+            combined_report = analyze_delay_event_combined_impact(
+                conn, event_ids, as_of=self.parent_report_as_of
+            )
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "تحلیل ترکیبی رویدادها", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = DelayEventCombinedImpactDialog(combined_report, self)
+        dialog.exec()
+
+
+class DelayEventCombinedImpactDialog(QDialog):
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل ترکیبی اثر رویدادهای تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1450, 760)
+        root = QVBoxLayout(self)
+
+        summary = QLabel(
+            f"رویدادهای ترکیب‌شده: {len(report.get('events', []))}    "
+            f"خط مبنای مشترک: {report.get('baseline_name') or '—'} "
+            f"({report.get('baseline_created_at') or '—'})\n"
+            f"پنجره هم‌پوشانی مشترک: {format_date(report.get('overlap_start'))} "
+            f"تا {format_date(report.get('overlap_end'))} "
+            f"({report.get('overlap_calendar_days', 0)} روز تقویمی)\n"
+            f"پایان پروژه بدون رویداد: {format_date(report.get('pre_event_project_finish'))}    "
+            f"پایان با اثر ترکیبی: {format_date(report.get('combined_project_finish'))}\n"
+            f"اثر خالص ترکیبی: {report.get('combined_net_project_impact_scheduled_days', 0)} "
+            f"روز برنامه‌ای / {report.get('combined_net_project_impact_calendar_days', 0)} روز تقویمی"
+        )
+        summary.setWordWrap(True)
+        root.addWidget(summary)
+
+        effects = QLabel(
+            f"جمع اثرهای مستقل: {report.get('sum_of_individual_project_impacts_days', 0)} روز    "
+            f"اثر ترکیبی شبکه: {report.get('combined_net_project_impact_scheduled_days', 0)} روز    "
+            f"اختلاف غیرقابل‌جمع‌بودن آثار: {report.get('non_additive_difference_days', 0)} روز\n"
+            f"کل روزهای اعمال‌شده روی فعالیت‌ها: {report.get('total_applied_event_days', 0)} "
+            "روز فعالیت؛ این مقدار معادل تأخیر پروژه یا شناوری جذب‌شده نیست."
+        )
+        effects.setWordWrap(True)
+        root.addWidget(effects)
+
+        note = QLabel(report.get("qualification", ""))
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        root.addWidget(QLabel("رویدادها و اثر مستقل هرکدام"))
+        self.event_table = QTableWidget()
+        _configure_table(
+            self.event_table,
+            ["شناسه", "عنوان رویداد", "فعالیت متأثر", "مکانیزم", "روز اعمال‌شده", "اثر مستقل بر پایان پروژه"],
+        )
+        events = report.get("individual_results", [])
+        self.event_table.setRowCount(len(events))
+        for index, event in enumerate(events):
+            values = [
+                event.get("event_id"),
+                event.get("title"),
+                event.get("activity_title"),
+                event.get("impact_mode_label"),
+                event.get("applied_impact_days"),
+                event.get("individual_net_project_impact_days"),
+            ]
+            for column, value in enumerate(values):
+                self.event_table.setItem(index, column, QTableWidgetItem(str(value if value is not None else "—")))
+        root.addWidget(self.event_table)
+
+        root.addWidget(QLabel("تغییرات شبکه در سناریوی ترکیبی"))
+        self.activity_table = QTableWidget()
+        _configure_table(
+            self.activity_table,
+            ["فعالیت", "پایان قبل", "پایان در سناریوی ترکیبی", "جابجایی (روز برنامه‌ای)", "بحرانی قبل", "بحرانی بعد"],
+        )
+        activity_impacts = report.get("activity_impacts", [])
+        self.activity_table.setRowCount(len(activity_impacts))
+        for index, activity in enumerate(activity_impacts):
+            values = [
+                activity.get("title"),
+                format_date(activity.get("before_finish")),
+                format_date(activity.get("after_finish")),
+                activity.get("finish_shift_days"),
+                "بله" if activity.get("critical_before") else "خیر",
+                "بله" if activity.get("critical_after") else "خیر",
+            ]
+            for column, value in enumerate(values):
+                self.activity_table.setItem(index, column, QTableWidgetItem(str(value if value is not None else "—")))
+        root.addWidget(self.activity_table, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        root.addWidget(buttons)
 
 
 class RecordDialog(QDialog):
@@ -82,6 +951,12 @@ class RecordDialog(QDialog):
             value = initial.get(key, options.get("default"))
             if kind == "text":
                 widget = QLineEdit("" if value is None else str(value))
+            elif kind == "multiline":
+                widget = QTextEdit("" if value is None else str(value))
+                widget.setMinimumHeight(78)
+            elif kind == "optional_number":
+                widget = QLineEdit("" if value is None else str(value))
+                widget.setPlaceholderText("خالی بماند اگر هنوز ارزیابی نشده است")
             elif kind == "date":
                 widget = QLineEdit(format_date(value) if value else "")
                 widget.setPlaceholderText("مثلاً 1405/07/17")
@@ -99,20 +974,20 @@ class RecordDialog(QDialog):
             elif kind == "choice":
                 widget = QComboBox()
                 widget.addItems(options["choices"])
+                if key == "impact_mode":
+                    value = IMPACT_MODES.get(value, value)
                 if value in options["choices"]:
                     widget.setCurrentText(value)
-            elif kind == "activity":
+            elif kind in ("activity", "baseline", "resource"):
                 widget = QComboBox()
-                widget.addItem("بدون تخصیص به فعالیت", None)
-                for activity_id, activity_label in options["choices"]:
-                    widget.addItem(activity_label, activity_id)
-                index = widget.findData(value)
-                widget.setCurrentIndex(index if index >= 0 else 0)
-            elif kind == "resource":
-                widget = QComboBox()
-                widget.addItem("انتخاب منبع", None)
-                for resource_id, resource_label in options["choices"]:
-                    widget.addItem(resource_label, resource_id)
+                empty_label = {
+                    "activity": "بدون تخصیص به فعالیت",
+                    "baseline": "انتخاب خط مبنای پیش از رویداد",
+                    "resource": "انتخاب منبع",
+                }[kind]
+                widget.addItem(empty_label, None)
+                for item_id, item_label in options["choices"]:
+                    widget.addItem(item_label, item_id)
                 index = widget.findData(value)
                 widget.setCurrentIndex(index if index >= 0 else 0)
             else:
@@ -143,11 +1018,25 @@ class RecordDialog(QDialog):
         for key, (widget, kind, _) in self.inputs.items():
             if kind == "text":
                 result[key] = widget.text().strip()
+            elif kind == "multiline":
+                result[key] = widget.toPlainText().strip()
+            elif kind == "optional_number":
+                raw = widget.text().strip()
+                try:
+                    result[key] = float(raw) if raw else None
+                except ValueError as error:
+                    raise ValueError(f"مقدار عددی فیلد «{key}» معتبر نیست.") from error
             elif kind == "date":
                 result[key] = widget.text().strip() or None
             elif kind == "choice":
-                result[key] = widget.currentText()
-            elif kind in ("activity", "resource"):
+                selected = widget.currentText()
+                if key == "impact_mode":
+                    selected = next(
+                        (mode for mode, label in IMPACT_MODES.items() if label == selected),
+                        "DURATION_EXTENSION",
+                    )
+                result[key] = selected
+            elif kind in ("activity", "baseline", "resource"):
                 result[key] = widget.currentData()
             else:
                 value = widget.value()
@@ -163,7 +1052,7 @@ class RecordPage(QWidget):
         columns,
         fields,
         table_name,
-        project_id=1,
+        project_id=None,
         query_params=(),
     ):
         super().__init__()
@@ -173,7 +1062,7 @@ class RecordPage(QWidget):
         self.columns = columns
         self.fields = fields
         self.table_name = table_name
-        self.project_id = project_id
+        self.project_id = _resolve_project_id(project_id)
         self.query_params = query_params
         self.records = []
 
@@ -222,6 +1111,8 @@ class RecordPage(QWidget):
                 text = formatter(value, record) if formatter else str(value if value is not None else "")
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if column_index == 0 and "id" in record.keys():
+                    item.setData(Qt.UserRole, int(record["id"]))
                 self.table.setItem(row_index, column_index, item)
         self.table.resizeColumnsToContents()
 
@@ -236,7 +1127,11 @@ class RecordPage(QWidget):
         dialog = RecordDialog(title, self.fields, initial, self)
         if dialog.exec() != QDialog.Accepted:
             return None
-        values = dialog.values()
+        try:
+            values = dialog.values()
+        except ValueError as error:
+            QMessageBox.warning(self, "ورودی نامعتبر", str(error))
+            return None
         for key, label, kind, _options in self.fields:
             if kind == "text" and not values[key]:
                 QMessageBox.warning(self, "ورودی ناقص", f"فیلد «{label}» الزامی است.")
@@ -332,10 +1227,10 @@ ACTIVITY_FIELDS = [
 class ActivityWorkspaceDialog(QDialog):
     """Activity-centred workspace with dated histories for plan, progress and finance."""
 
-    def __init__(self, activity_id, project_id=1, parent=None):
+    def __init__(self, activity_id, project_id=None, parent=None):
         super().__init__(parent)
         self.activity_id = int(activity_id)
-        self.project_id = int(project_id)
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         self.resize(1080, 720)
         self.activity = None
@@ -351,18 +1246,13 @@ class ActivityWorkspaceDialog(QDialog):
         self.tabs.setDocumentMode(True)
         root.addWidget(self.tabs, 1)
         self.tab_specs = {}
-        self._make_tab(
-            "برنامه اجرایی", "activity_daily_plan", "plan_date",
-            [("plan_date", "تاریخ برنامه", "date", {}),
-             ("quantity", "مقدار برنامه", "number", {"minimum": 0.01, "decimals": 2})],
-            ["تاریخ", "مقدار برنامه", "منبع"], "برنامه روزانه",
-        )
+        self._daily_revenue_rows = []
         self._make_tab(
             "عملکرد روزانه", "activity_daily_actual", "actual_date",
             [("actual_date", "تاریخ عملکرد", "date", {}),
              ("quantity", "مقدار عملکرد", "number", {"minimum": 0.01, "decimals": 2}),
              ("notes", "توضیحات / محل اجرا", "text", {})],
-            ["تاریخ", "مقدار عملکرد", "توضیحات", "منبع"], "عملکرد روزانه",
+            ["تاریخ", "مقدار عملکرد", "توضیحات", "منبع", "درآمد روزانه (ریال)"], "عملکرد روزانه",
         )
         self._make_finance_tab("هزینه", "COST")
         self._make_finance_tab("درآمد", "REVENUE")
@@ -412,12 +1302,41 @@ class ActivityWorkspaceDialog(QDialog):
         )
         self_finance_note.setWordWrap(True)
         self_finance_note.setStyleSheet(f"color:{MUTED};")
+        if entry_type == "REVENUE":
+            self_finance_note.setText(
+                "محاسبه درآمد در سربرگ عملکرد روزانه انجام می‌شود. این بخش فقط گزارش درآمد روزانه و تجمعی را "
+                "نمایش می‌دهد؛ سوابق قدیمی و مبالغ مبنای تخصیص در این گزارش تکرار نمی‌شوند."
+            )
         layout.addWidget(self_finance_note)
         summary = QLabel()
         summary.setStyleSheet(f"color:{BLUE};font-weight:600;")
         layout.addWidget(summary)
-        table = QTableWidget()
-        _configure_table(table, ["تاریخ / دوره", "شرح", "مبلغ (ریال)", "نوع منبع", "توضیحات"])
+        filters = None
+        if entry_type == "REVENUE":
+            filter_row = QHBoxLayout()
+            date_from = QLineEdit()
+            date_from.setPlaceholderText("از تاریخ (شمسی)")
+            date_to = QLineEdit()
+            date_to.setPlaceholderText("تا تاریخ (شمسی)")
+            apply_filter = QPushButton("اعمال فیلتر")
+            clear_filter = QPushButton("حذف فیلتر")
+            for widget in (date_from, date_to, apply_filter, clear_filter):
+                filter_row.addWidget(widget)
+            layout.addLayout(filter_row)
+            filters = {
+                "date_from": date_from, "date_to": date_to,
+                "apply": apply_filter, "clear": clear_filter,
+            }
+            table = QTableWidget()
+            _configure_table(
+                table,
+                ["تاریخ", "درآمد روزانه (ریال)", "درآمد تجمعی (ریال)"],
+            )
+            apply_filter.clicked.connect(lambda _checked=False, s=title: self._apply_revenue_filter(s))
+            clear_filter.clicked.connect(lambda _checked=False, s=title: self._clear_revenue_filter(s))
+        else:
+            table = QTableWidget()
+            _configure_table(table, ["تاریخ / دوره", "شرح", "مبلغ (ریال)", "نوع منبع", "توضیحات"])
         layout.addWidget(table, 1)
         actions = QHBoxLayout()
         add = QPushButton(f"افزودن {title}")
@@ -427,9 +1346,13 @@ class ActivityWorkspaceDialog(QDialog):
             actions.addWidget(button)
         actions.addStretch()
         layout.addLayout(actions)
+        if entry_type == "REVENUE":
+            add.hide()
+            edit.hide()
+            delete.hide()
         spec = {
             "table": table, "entry_type": entry_type, "summary": summary,
-            "kind": "finance", "title": title,
+            "kind": "finance", "title": title, "filters": filters,
         }
         self.tab_specs[title] = spec
         add.clicked.connect(lambda _checked=False, s=spec: self._add_finance(s))
@@ -462,29 +1385,130 @@ class ActivityWorkspaceDialog(QDialog):
             )
             for title, spec in self.tab_specs.items():
                 if spec["kind"] == "daily":
-                    rows = conn.execute(
-                        f"SELECT id,{spec['date_column']} AS record_date,quantity,source,"
-                        + ("notes" if spec["table_name"] == "activity_daily_actual" else "'' AS notes")
-                        + f" FROM {spec['table_name']} WHERE activity_id=? ORDER BY {spec['date_column']},id",
-                        (self.activity_id,),
-                    ).fetchall()
+                    if spec["table_name"] == "activity_daily_actual":
+                        rows = conn.execute(
+                            """
+                            SELECT id,actual_date AS record_date,quantity,source,notes,0 AS source_order
+                            FROM activity_daily_actual WHERE activity_id=?
+                            UNION ALL
+                            SELECT -id AS id,period AS record_date,actual_qty AS quantity,
+                                   'EXCEL_PERIOD' AS source,
+                                   'عملکرد دوره‌ای واردشده از Excel؛ تاریخ دقیق روزانه در فایل منبع ثبت نشده است' AS notes,
+                                   1 AS source_order
+                            FROM activity_period
+                            WHERE activity_id=? AND source='EXCEL' AND COALESCE(actual_qty,0)>0
+                            ORDER BY record_date,source_order,id
+                            """,
+                            (self.activity_id, self.activity_id),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            f"SELECT id,{spec['date_column']} AS record_date,quantity,source,"
+                            + ("notes" if spec["table_name"] == "activity_daily_actual" else "'' AS notes")
+                            + f" FROM {spec['table_name']} WHERE activity_id=? ORDER BY {spec['date_column']},id",
+                            (self.activity_id,),
+                        ).fetchall()
+                    revenue_budget = conn.execute(
+                        """
+                        SELECT COALESCE(SUM(amount),0) FROM revenue_entry
+                        WHERE project_id=? AND activity_id=?
+                          AND source IN ('EXCEL_ACTIVITY','MANUAL')
+                        """,
+                        (self.project_id, self.activity_id),
+                    ).fetchone()[0]
+                    activity_quantity = max(0.0, float(a["quantity"] or 0))
+                    unit_rate = float(revenue_budget or 0) / activity_quantity if activity_quantity else 0.0
                     table = spec["table"]
                     table.setRowCount(len(rows))
+                    self._daily_revenue_rows = []
+                    cumulative_revenue = 0.0
                     for ri, row in enumerate(rows):
-                        values = [format_date(row["record_date"]), f"{float(row['quantity'] or 0):,.2f}"]
+                        record_source = row["source"] or ""
+                        record_date = str(row["record_date"] or "") if record_source == "EXCEL_PERIOD" else format_date(row["record_date"])
+                        source_label = "Excel - عملکرد دوره‌ای" if record_source == "EXCEL_PERIOD" else record_source
+                        quantity = max(0.0, float(row["quantity"] or 0))
+                        daily_revenue = quantity * unit_rate if record_source != "EXCEL_PERIOD" else None
+                        values = [record_date, f"{quantity:,.2f}"]
                         if spec["table_name"] == "activity_daily_actual":
                             values.append(row["notes"] or "")
-                        values.append(row["source"] or "")
+                        values.append(source_label)
+                        values.append(f"{daily_revenue:,.0f}" if daily_revenue is not None else "—")
                         for ci, value in enumerate(values):
                             item = QTableWidgetItem(str(value))
                             if ci == 0:
                                 item.setData(Qt.UserRole, int(row["id"]))
-                                item.setData(Qt.UserRole + 1, row["source"] or "")
+                                item.setData(Qt.UserRole + 1, record_source)
                             table.setItem(ri, ci, item)
+                        if daily_revenue is not None:
+                            cumulative_revenue += daily_revenue
+                            self._daily_revenue_rows.append({
+                                "iso_date": str(row["record_date"] or ""),
+                                "date": record_date,
+                                "daily": daily_revenue,
+                                "cumulative": cumulative_revenue,
+                            })
                     table.resizeColumnsToContents()
                 else:
                     entry_type = spec["entry_type"]
-                    budget_table = "cost_entry" if entry_type == "COST" else "revenue_entry"
+                    if entry_type == "REVENUE":
+                        self._refresh_revenue_report(spec)
+                        continue
+                    if entry_type == "COST":
+                        budget_row = conn.execute(
+                            """
+                            SELECT COALESCE(SUM(amount),0) AS amount
+                            FROM cost_entry WHERE project_id=? AND activity_id=?
+                              AND source IN ('EXCEL','MANUAL')
+                            """,
+                            (self.project_id, self.activity_id),
+                        ).fetchone()
+                        imported_cost_rows = conn.execute(
+                            """
+                            SELECT id,period AS record_date,category,amount,source,'' AS notes
+                            FROM cost_entry WHERE project_id=? AND activity_id=?
+                            ORDER BY period,id
+                            """,
+                            (self.project_id, self.activity_id),
+                        ).fetchall()
+                        actual_rows = conn.execute(
+                            """
+                            SELECT id,entry_date AS record_date,category,amount,source,notes
+                            FROM actual_finance_entry
+                            WHERE project_id=? AND activity_id=? AND entry_type='COST'
+                            ORDER BY entry_date,id
+                            """,
+                            (self.project_id, self.activity_id),
+                        ).fetchall()
+                        actual_total = sum(float(row["amount"] or 0) for row in actual_rows)
+                        spec["summary"].setText(
+                            f"مبلغ مبنای هزینه: {float(budget_row['amount'] or 0):,.0f} ریال  |  "
+                            f"هزینه واقعی ثبت‌شده: {actual_total:,.0f} ریال"
+                        )
+                        combined_cost = [("cost_entry", row) for row in imported_cost_rows] + [
+                            ("actual_finance_entry", row) for row in actual_rows
+                        ]
+                        combined_cost.sort(key=lambda pair: (str(pair[1]["record_date"] or ""), pair[0], int(pair[1]["id"])))
+                        table = spec["table"]
+                        table.setRowCount(len(combined_cost))
+                        for ri, (table_name, row) in enumerate(combined_cost):
+                            is_actual = table_name == "actual_finance_entry"
+                            values = [
+                                format_date(row["record_date"]) if is_actual else str(row["record_date"] or ""),
+                                row["category"] or "", f"{float(row['amount'] or 0):,.0f}",
+                                ("واقعی " if is_actual else "مبنای هزینه ") + (row["source"] or ""),
+                                row["notes"] or "",
+                            ]
+                            for ci, value in enumerate(values):
+                                item = QTableWidgetItem(str(value))
+                                if ci == 0:
+                                    item.setData(Qt.UserRole, int(row["id"]))
+                                    item.setData(Qt.UserRole + 1, row["source"] or "")
+                                    item.setData(Qt.UserRole + 2, table_name)
+                                table.setItem(ri, ci, item)
+                        table.resizeColumnsToContents()
+                        continue
+
+                    budget_table = "revenue_entry"
                     budget_rows = conn.execute(
                         f"SELECT id,period AS record_date,category,amount,source,'' AS notes "
                         f"FROM {budget_table} WHERE project_id=? AND activity_id=?",
@@ -529,6 +1553,56 @@ class ActivityWorkspaceDialog(QDialog):
         finally:
             conn.close()
 
+    def _refresh_revenue_report(self, spec):
+        filters = spec.get("filters") or {}
+        start_text = filters.get("date_from").text().strip() if filters else ""
+        end_text = filters.get("date_to").text().strip() if filters else ""
+        try:
+            start_date = normalize_date(start_text) if start_text else None
+            end_date = normalize_date(end_text) if end_text else None
+        except ValueError:
+            QMessageBox.warning(self, "تاریخ نامعتبر", "تاریخ فیلتر را به‌صورت شمسی معتبر وارد کنید.")
+            return
+        if start_date and end_date and start_date > end_date:
+            QMessageBox.warning(self, "بازه نامعتبر", "تاریخ شروع فیلتر نباید بعد از تاریخ پایان باشد.")
+            return
+
+        all_rows = self._daily_revenue_rows
+        filtered = [
+            row for row in all_rows
+            if (start_date is None or row["iso_date"] >= start_date)
+            and (end_date is None or row["iso_date"] <= end_date)
+        ]
+        table = spec["table"]
+        table.setRowCount(len(filtered))
+        for index, row in enumerate(filtered):
+            values = [row["date"], f"{row['daily']:,.0f}", f"{row['cumulative']:,.0f}"]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                table.setItem(index, column, item)
+        selected_total = sum(row["daily"] for row in filtered)
+        cumulative_total = filtered[-1]["cumulative"] if filtered else 0.0
+        spec["summary"].setText(
+            f"درآمد کل بازه انتخاب‌شده: {selected_total:,.0f} ریال  |  "
+            f"درآمد تجمعی تا پایان بازه: {cumulative_total:,.0f} ریال"
+        )
+        table.resizeColumnsToContents()
+
+    def _apply_revenue_filter(self, title):
+        spec = self.tab_specs.get(title)
+        if spec:
+            self._refresh_revenue_report(spec)
+
+    def _clear_revenue_filter(self, title):
+        spec = self.tab_specs.get(title)
+        if not spec:
+            return
+        filters = spec.get("filters") or {}
+        filters["date_from"].clear()
+        filters["date_to"].clear()
+        self._refresh_revenue_report(spec)
+
     def _selected_row(self, spec):
         row = spec["table"].currentRow()
         if row < 0:
@@ -550,14 +1624,46 @@ class ActivityWorkspaceDialog(QDialog):
         selected = self._selected_row(spec)
         if not selected:
             return
-        if selected["source"] != "MANUAL":
-            QMessageBox.information(self, "رکورد مرجع", "رکورد واردشده از Excel فقط قابل مشاهده است.")
+        if selected["source"] == "EXCEL_PERIOD":
+            conn = connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM activity_period WHERE id=? AND activity_id=? AND source='EXCEL'",
+                    (-int(selected["id"]), self.activity_id),
+                ).fetchone()
+            finally:
+                conn.close()
+            if row:
+                form = RecordDialog(
+                    "ویرایش عملکرد دوره‌ای Excel",
+                    [
+                        ("planned_qty", "مقدار برنامه دوره", "number", {"minimum": 0, "decimals": 2}),
+                        ("actual_qty", "مقدار عملکرد دوره", "number", {"minimum": 0, "decimals": 2}),
+                    ],
+                    dict(row), self,
+                )
+                if form.exec() != QDialog.Accepted:
+                    return
+                values = form.values()
+                conn = connect()
+                try:
+                    conn.execute(
+                        "UPDATE activity_period SET planned_qty=?,actual_qty=? WHERE id=? AND activity_id=? AND source='EXCEL'",
+                        (values["planned_qty"], values["actual_qty"], row["id"], self.activity_id),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                self.refresh()
+            return
+        if selected["source"] not in ("MANUAL", "EXCEL"):
+            QMessageBox.information(self, "رکورد مرجع", "این نوع سابقه از این بخش قابل ویرایش نیست.")
             return
         conn = connect()
         try:
             row = conn.execute(
-                f"SELECT * FROM {spec['table_name']} WHERE id=? AND activity_id=?",
-                (selected["id"], self.activity_id),
+                f"SELECT * FROM {spec['table_name']} WHERE id=? AND activity_id=? AND source=?",
+                (selected["id"], self.activity_id, selected["source"]),
             ).fetchone()
         finally:
             conn.close()
@@ -595,8 +1701,8 @@ class ActivityWorkspaceDialog(QDialog):
                 conn.execute(
                     f"UPDATE {spec['table_name']} SET {date_key}=?,quantity=?"
                     + (",notes=?" if "notes" in values else "")
-                    + " WHERE id=? AND activity_id=? AND source='MANUAL'",
-                    (normalized_date, values["quantity"], *([values.get("notes", "")] if "notes" in values else []), existing["id"], self.activity_id),
+                    + " WHERE id=? AND activity_id=? AND source=?",
+                    (normalized_date, values["quantity"], *([values.get("notes", "")] if "notes" in values else []), existing["id"], self.activity_id, existing.get("source", "MANUAL")),
                 )
             if spec["table_name"] == "activity_daily_actual":
                 update_activity_rollup(conn, self.activity_id)
@@ -613,19 +1719,33 @@ class ActivityWorkspaceDialog(QDialog):
         selected = self._selected_row(spec)
         if not selected:
             return
-        if selected["source"] != "MANUAL":
-            QMessageBox.information(self, "رکورد مرجع", "رکورد Excel حذف نمی‌شود.")
+        is_excel_period = selected["source"] == "EXCEL_PERIOD"
+        if selected["source"] not in ("MANUAL", "EXCEL", "EXCEL_PERIOD"):
+            QMessageBox.information(self, "رکورد مرجع", "این نوع سابقه از این بخش قابل حذف نیست.")
             return
-        if QMessageBox.question(self, "تأیید حذف", "رکورد انتخاب‌شده حذف شود؟", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        confirmation = (
+            "این عملکرد دوره‌ای واردشده از Excel از پایگاه داده حذف شود؟"
+            if is_excel_period else
+            "این عملکرد روزانه واردشده از Excel از پایگاه داده حذف شود؟"
+            if selected["source"] == "EXCEL" else
+            "رکورد انتخاب‌شده حذف شود؟"
+        )
+        if QMessageBox.question(self, "تأیید حذف", confirmation, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         conn = connect()
         try:
-            conn.execute(
-                f"DELETE FROM {spec['table_name']} WHERE id=? AND activity_id=? AND source='MANUAL'",
-                (selected["id"], self.activity_id),
-            )
-            if spec["table_name"] == "activity_daily_actual":
-                update_activity_rollup(conn, self.activity_id)
+            if is_excel_period:
+                conn.execute(
+                    "DELETE FROM activity_period WHERE id=? AND activity_id=? AND source='EXCEL'",
+                    (-int(selected["id"]), self.activity_id),
+                )
+            else:
+                conn.execute(
+                    f"DELETE FROM {spec['table_name']} WHERE id=? AND activity_id=? AND source=?",
+                    (selected["id"], self.activity_id, selected["source"]),
+                )
+                if spec["table_name"] == "activity_daily_actual":
+                    update_activity_rollup(conn, self.activity_id)
             conn.commit()
         finally:
             conn.close()
@@ -675,7 +1795,7 @@ class ActivityWorkspaceDialog(QDialog):
                     )
                 else:
                     conn.execute(
-                        f"UPDATE {table_name} SET period=?,category=?,amount=? WHERE id=? AND project_id=? AND activity_id=? AND source='MANUAL'",
+                        f"UPDATE {table_name} SET period=?,category=?,amount=? WHERE id=? AND project_id=? AND activity_id=?",
                         (values["period"], values["category"], values["amount"], existing["id"], self.project_id, self.activity_id),
                     )
             else:
@@ -702,6 +1822,11 @@ class ActivityWorkspaceDialog(QDialog):
         self.refresh()
 
     def _add_finance(self, spec):
+        if spec["entry_type"] == "REVENUE":
+            return
+        if spec["entry_type"] == "COST":
+            self._finance_dialog(spec)
+            return
         choice = QMessageBox.question(
             self, f"افزودن {spec['title']}",
             "برای افزودن «بودجه/مبلغ مبنا» پاسخ بله و برای افزودن «ثبت واقعی تاریخ‌دار» پاسخ خیر را انتخاب کنید.",
@@ -711,17 +1836,13 @@ class ActivityWorkspaceDialog(QDialog):
         if choice == QMessageBox.Cancel:
             return
         if choice == QMessageBox.Yes:
-            table_name = "cost_entry" if spec["entry_type"] == "COST" else "revenue_entry"
-            self._finance_dialog(spec, {"_table": table_name})
+            self._finance_dialog(spec, {"_table": "cost_entry"})
         else:
             self._finance_dialog(spec)
 
     def _edit_finance(self, spec):
         selected = self._selected_row(spec)
         if not selected:
-            return
-        if selected["source"] != "MANUAL":
-            QMessageBox.information(self, "رکورد مرجع", "رکورد Excel فقط قابل مشاهده است.")
             return
         table_name = selected["table_name"]
         conn = connect()
@@ -742,10 +1863,11 @@ class ActivityWorkspaceDialog(QDialog):
         selected = self._selected_row(spec)
         if not selected:
             return
-        if selected["source"] != "MANUAL":
-            QMessageBox.information(self, "رکورد مرجع", "رکورد Excel حذف نمی‌شود.")
-            return
-        if QMessageBox.question(self, "تأیید حذف", "رکورد مالی انتخاب‌شده حذف شود؟", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if QMessageBox.question(
+            self, "تأیید حذف",
+            "رکورد مالی انتخاب‌شده حذف شود؟\nدر صورت Excel بودن، ردیف مرجع نیز از پایگاه داده حذف خواهد شد.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) != QMessageBox.Yes:
             return
         table_name = selected["table_name"]
         conn = connect()
@@ -753,7 +1875,7 @@ class ActivityWorkspaceDialog(QDialog):
             conn.execute(
                 f"DELETE FROM {table_name} WHERE id=? AND project_id=? AND activity_id=?"
                 + (" AND entry_type=?" if table_name == "actual_finance_entry" else "")
-                + " AND source='MANUAL'",
+                ,
                 (selected["id"], self.project_id, self.activity_id, *([spec["entry_type"]] if table_name == "actual_finance_entry" else [])),
             )
             conn.commit()
@@ -762,8 +1884,74 @@ class ActivityWorkspaceDialog(QDialog):
         self.refresh()
 
 
+class ScheduleToolsDialog(QDialog):
+    """Keep advanced scheduling actions available without crowding the daily workspace."""
+
+    TOOL_GROUPS = (
+        (
+            "برنامه‌ریزی و تقویم",
+            (
+                ("مدیریت پیش‌نیازها", "manage_dependencies"),
+                ("مدیریت برنامه روزانه", "manage_daily_plan"),
+                ("مدیریت تعطیلات", "manage_holidays"),
+            ),
+        ),
+        (
+            "تحلیل زمان‌بندی",
+            (
+                ("مسیر بحرانی پویا", "show_critical_path"),
+                ("CPM برنامه ثبت‌شده", "show_baseline_critical_path"),
+            ),
+        ),
+        (
+            "خط مبنا و کنترل تأخیر",
+            (
+                ("ثبت خط مبنای مصوب", "capture_schedule_baseline"),
+                ("مقایسه با خط مبنا", "show_baseline_comparison"),
+                ("تحلیل تأخیر پروژه", "show_delay_analysis"),
+                ("دفتر رویدادهای تأخیر", "show_delay_events"),
+            ),
+        ),
+    )
+
+    def __init__(self, activity_page, parent=None):
+        super().__init__(parent or activity_page)
+        self.setWindowTitle("ابزارهای زمان‌بندی و کنترل تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumWidth(430)
+        self.tool_buttons = {}
+
+        root = QVBoxLayout(self)
+        note = QLabel(
+            "ابزارهای تخصصی برنامه‌ریزی در این پنجره قرار دارند. "
+            "برای کار روزمره، فهرست فعالیت‌ها و پرونده هر فعالیت را استفاده کنید."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{MUTED};")
+        root.addWidget(note)
+
+        for group_title, tools in self.TOOL_GROUPS:
+            group = QGroupBox(group_title)
+            group_layout = QVBoxLayout(group)
+            for label, method_name in tools:
+                action = getattr(activity_page, method_name)
+                button = QPushButton(label)
+                button.setObjectName(f"schedule_tool_{method_name}")
+                button.setMinimumHeight(34)
+                button.clicked.connect(
+                    lambda _checked=False, callback=action: callback()
+                )
+                group_layout.addWidget(button)
+                self.tool_buttons[label] = button
+            root.addWidget(group)
+
+        close_button = QPushButton("بستن")
+        close_button.clicked.connect(self.accept)
+        root.addWidget(close_button)
+
+
 class ActivityPage(RecordPage):
-    def __init__(self, title, progress_only=False):
+    def __init__(self, title, progress_only=False, project_id=None):
         self.progress_only = progress_only
         query = (
             "SELECT * FROM activity WHERE project_id=? "
@@ -784,7 +1972,12 @@ class ActivityPage(RecordPage):
             ("remaining_qty", "مانده واقعی", lambda v, _r: f"{v or 0:,.2f}"),
             ("progress", "پیشرفت", lambda v, _r: f"{(v or 0) * 100:.1f}%"),
             ("forecast_finish", "پایان پیش‌بینی", None),
+            ("forecast_status", "وضعیت پیش‌بینی", None),
+            ("overdue_days", "روزهای سررسید گذشته", lambda v, _r: f"{v or 0} روز"),
             ("delay_days", "تأخیر", lambda v, _r: f"{v or 0} روز"),
+            ("latest_actual_date", "آخرین تاریخ عملکرد", None),
+            ("actual_cost_total", "هزینه واقعی تجمعی", lambda v, _r: f"{v or 0:,.0f}"),
+            ("calculated_revenue_total", "درآمد محاسباتی تجمعی", lambda v, _r: f"{v or 0:,.0f}"),
         ]
         super().__init__(
             title,
@@ -792,30 +1985,18 @@ class ActivityPage(RecordPage):
             columns,
             ACTIVITY_FIELDS,
             "activity",
+            project_id=project_id,
         )
         self.schedule_notice = QLabel()
         self.schedule_notice.setWordWrap(True)
         self.schedule_notice.setStyleSheet(f"color:{MUTED};")
         self.layout().insertWidget(1, self.schedule_notice)
-        self.dependency_button = QPushButton("مدیریت پیش‌نیازها")
-        self.dependency_button.clicked.connect(self.manage_dependencies)
-        self.layout().itemAt(2).layout().addWidget(self.dependency_button)
-        self.critical_path_button = QPushButton("تحلیل مسیر بحرانی")
-        self.critical_path_button.clicked.connect(self.show_critical_path)
-        self.layout().itemAt(2).layout().addWidget(self.critical_path_button)
-        self.holiday_button = QPushButton("مدیریت تعطیلات")
-        self.holiday_button.clicked.connect(self.manage_holidays)
-        self.layout().itemAt(2).layout().addWidget(self.holiday_button)
-        self.baseline_button = QPushButton("ثبت خط مبنای مصوب")
-        self.baseline_button.clicked.connect(self.capture_schedule_baseline)
-        self.layout().itemAt(2).layout().addWidget(self.baseline_button)
-        self.baseline_compare_button = QPushButton("مقایسه با خط مبنا")
-        self.baseline_compare_button.clicked.connect(self.show_baseline_comparison)
-        self.layout().itemAt(2).layout().addWidget(self.baseline_compare_button)
-        if not progress_only:
-            self.daily_plan_button = QPushButton("مدیریت برنامه روزانه")
-            self.daily_plan_button.clicked.connect(self.manage_daily_plan)
-            self.layout().itemAt(2).layout().addWidget(self.daily_plan_button)
+        self.schedule_tools_button = QPushButton("ابزارهای زمان‌بندی و کنترل تأخیر")
+        self.schedule_tools_button.setToolTip(
+            "مدیریت پیش‌نیازها، تقویم، خط مبنا، مسیر بحرانی و رویدادهای تأخیر"
+        )
+        self.schedule_tools_button.clicked.connect(self.open_schedule_tools)
+        self.layout().itemAt(2).layout().addWidget(self.schedule_tools_button)
         if progress_only:
             self.add_button.hide()
             self.edit_button.hide()
@@ -865,6 +2046,9 @@ class ActivityPage(RecordPage):
         self.status_filter = QComboBox()
         self.status_filter.addItem("همه وضعیت‌ها", "all")
         self.status_filter.addItem("دارای تأخیر", "delayed")
+        self.status_filter.addItem("شروع‌نشده و عقب‌افتاده", "overdue")
+        self.status_filter.addItem("مسدود به علت پیش‌نیاز", "blocked")
+        self.status_filter.addItem("زمان‌بندی مجددشده", "rescheduled")
         self.status_filter.addItem("در حال اجرا", "active")
         self.status_filter.addItem("تکمیل‌شده", "complete")
         self.status_filter.addItem("شروع‌نشده", "not_started")
@@ -887,7 +2071,7 @@ class ActivityPage(RecordPage):
         self.open_workspace_button.clicked.connect(self.open_workspace)
         self.layout().itemAt(2).layout().addWidget(self.open_workspace_button)
         self.table.cellDoubleClicked.disconnect()
-        self.table.cellDoubleClicked.connect(self._open_workspace_from_row)
+        self.table.cellClicked.connect(self._open_workspace_from_row)
         self._updating_filter_choices = False
         self.refresh()
 
@@ -901,56 +2085,140 @@ class ActivityPage(RecordPage):
         return next((record for record in self.records if int(record["id"]) == int(activity_id)), None) if activity_id is not None else None
 
     def _open_workspace_from_row(self, row, _column):
-        self.table.selectRow(row)
-        self.open_workspace()
-
-    def open_workspace(self):
-        activity = self._selected_record()
-        if activity is None:
+        if row < 0 or row >= len(self.records):
             return
-        dialog = ActivityWorkspaceDialog(activity["id"], self.project_id, self)
+        self.table.selectRow(row)
+        activity = self.records[row]
+        self.open_workspace(activity_id=activity["id"])
+
+    def open_workspace(self, activity_id=None):
+        if activity_id is None:
+            activity = self._selected_record()
+            if activity is None:
+                return
+            activity_id = activity["id"]
+        dialog = ActivityWorkspaceDialog(activity_id, self.project_id, self)
         dialog.exec()
         self.refresh(recalculate_schedule=False)
 
+    def open_schedule_tools(self):
+        dialog = ScheduleToolsDialog(self, self)
+        dialog.exec()
+
     def show_critical_path(self):
+        conn = connect()
+        try:
+            result = calculate_dynamic_critical_path(
+                conn, project_id=self.project_id, as_of=date.today()
+            )
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "تحلیل مسیر بحرانی", str(error))
+            return
+        finally:
+            conn.close()
+
+        if result.get("cycle"):
+            QMessageBox.warning(
+                self,
+                "خطای مسیر بحرانی پویا",
+                "در روابط پیش‌نیازی چرخه وجود دارد؛ تحلیل قابل محاسبه نیست. فعالیت‌ها: "
+                + "، ".join(result.get("cycle_titles", [])),
+            )
+            return
+        dialog = DynamicCriticalPathDialog(result, self)
+        dialog.exec()
+
+    def show_delay_analysis(self):
+        conn = connect()
+        try:
+            baselines = list_schedule_baselines(conn, self.project_id)
+            if not baselines:
+                QMessageBox.information(
+                    self,
+                    "تحلیل تأخیر پروژه",
+                    "برای تحلیل تأخیر ابتدا باید خط مبنای مصوب ثبت شود.",
+                )
+                return
+            labels = [
+                f"{item['name']} | {item['created_at']} | {item['activity_count']} فعالیت"
+                for item in baselines
+            ]
+            selected, accepted = QInputDialog.getItem(
+                self, "انتخاب خط مبنا", "نسخه مبنای مقایسه:", labels, 0, False
+            )
+            if not accepted:
+                return
+            baseline = baselines[labels.index(selected)]
+            report = analyze_project_delay(
+                conn, baseline["id"], as_of=date.today()
+            )
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "تحلیل تأخیر پروژه", str(error))
+            return
+        finally:
+            conn.close()
+
+        if report.get("cycle"):
+            QMessageBox.warning(
+                self,
+                "خطای تحلیل تأخیر",
+                "در شبکه برنامه یا روابط جاری چرخه وجود دارد؛ تحلیل قابل محاسبه نیست. "
+                + "، ".join(report.get("cycle_titles", [])),
+            )
+            return
+        dialog = ProjectDelayAnalysisDialog(report, self)
+        dialog.exec()
+
+    def show_delay_events(self):
+        dialog = DelayEventRegisterDialog(self.project_id, self)
+        dialog.exec()
+
+    def show_baseline_critical_path(self):
         conn = connect()
         try:
             activities = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, title, duration_days, start_date, finish_date FROM activity WHERE project_id=? ORDER BY row_no, id",
+                    "SELECT id, title, duration_days, start_date, finish_date "
+                    "FROM activity WHERE project_id=? ORDER BY row_no, id",
                     (self.project_id,),
                 ).fetchall()
             ]
             dependencies = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT activity_id, predecessor_activity_id, relation_type, lag_days FROM activity_dependency WHERE project_id=?",
+                    "SELECT activity_id, predecessor_activity_id, relation_type, lag_days "
+                    "FROM activity_dependency WHERE project_id=?",
                     (self.project_id,),
                 ).fetchall()
             ]
             holidays = [
                 row["holiday_date"]
                 for row in conn.execute(
-                    "SELECT holiday_date FROM calendar_holiday WHERE project_id=? ORDER BY holiday_date",
+                    "SELECT holiday_date FROM calendar_holiday "
+                    "WHERE project_id=? ORDER BY holiday_date",
                     (self.project_id,),
                 ).fetchall()
             ]
-            result = analyze_critical_path(activities, dependencies, holidays=holidays)
+            result = analyze_critical_path(
+                activities, dependencies, holidays=holidays
+            )
         finally:
             conn.close()
 
         if result["cycle"]:
             QMessageBox.warning(
                 self,
-                "خطای مسیر بحرانی",
-                "در وابستگی فعالیت‌ها چرخه وجود دارد؛ مسیر بحرانی قابل محاسبه نیست. فعالیت‌ها: "
+                "خطای CPM برنامه ثبت‌شده",
+                "در وابستگی فعالیت‌ها چرخه وجود دارد؛ تحلیل قابل محاسبه نیست. فعالیت‌ها: "
                 + "، ".join(result.get("cycle_titles", [])),
             )
             return
         critical = [item for item in result["activities"] if item["critical"]]
         lines = [
-            f"مدت کل محاسباتی پروژه: {result['project_duration_days']} روز برنامه‌ای",
+            "این خروجی فقط از تاریخ‌ها و مدت‌های ثبت‌شده در برنامه استفاده می‌کند؛ "
+            "عملکرد واقعی و مانده کار در آن دخالت ندارند.",
+            f"مدت کل محاسباتی: {result['project_duration_days']} روز برنامه‌ای",
             f"تعداد فعالیت‌های بحرانی: {len(critical)}",
             "",
         ]
@@ -960,10 +2228,11 @@ class ActivityPage(RecordPage):
             lines.append(f"{item['title']} | شروع: {start} | پایان: {finish}")
         lines.extend([
             "",
-            f"تقویم پروژه: فقط تعطیلات ثبت‌شده از زمان برنامه خارج‌اند؛ تعداد تعطیلات ثبت‌شده: {len(holidays)} روز.",
-            "این تحلیل و پیش‌بینی فعالیت‌ها از تقویم تعطیلات یکسان استفاده می‌کنند.",
+            f"تعطیلات ثبت‌شده در تقویم: {len(holidays)} روز.",
         ])
-        QMessageBox.information(self, "تحلیل مسیر بحرانی", "\n".join(lines))
+        QMessageBox.information(
+            self, "CPM برنامه ثبت‌شده (بدون Actual)", "\n".join(lines)
+        )
 
     def capture_schedule_baseline(self):
         name, accepted = QInputDialog.getText(
@@ -1516,11 +2785,14 @@ class ActivityPage(RecordPage):
     def refresh(self, recalculate_schedule=True):
         conn = connect()
         try:
-            schedule = None
-            if recalculate_schedule:
-                schedule = calculate_schedule(conn, self.project_id, persist=True)
-                if not schedule["cycle"]:
-                    conn.commit()
+            schedule = calculate_schedule(
+                conn, self.project_id, persist=recalculate_schedule
+            )
+            if recalculate_schedule and not schedule["cycle"]:
+                conn.commit()
+            forecast_by_id = {
+                int(item["id"]): item for item in schedule.get("activities", [])
+            } if not schedule.get("cycle") else {}
             base_records = conn.execute(
                 self.query,
                 (self.project_id, *self.query_params),
@@ -1544,10 +2816,13 @@ class ActivityPage(RecordPage):
                     )
                     and (
                         selected_status == "all"
-                        or (selected_status == "delayed" and int(row["delay_days"] or 0) > 0)
-                        or (selected_status == "complete" and float(row["progress"] or 0) >= 1)
-                        or (selected_status == "not_started" and float(row["progress"] or 0) <= 0)
-                        or (selected_status == "active" and 0 < float(row["progress"] or 0) < 1)
+                        or (selected_status == "delayed" and int(forecast_by_id.get(int(row["id"]), {}).get("delay_days", row["delay_days"] or 0)) > 0)
+                        or (selected_status == "overdue" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "NOT_STARTED_OVERDUE")
+                        or (selected_status == "blocked" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "BLOCKED_BY_UNKNOWN_PREDECESSOR")
+                        or (selected_status == "rescheduled" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "RESCHEDULED")
+                        or (selected_status == "complete" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "COMPLETED")
+                        or (selected_status == "not_started" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") in ("NOT_STARTED", "RESCHEDULED"))
+                        or (selected_status == "active" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "IN_PROGRESS")
                     )
                 ]
                 sort_key = self.sort_filter.currentData() if hasattr(self, "sort_filter") else "row"
@@ -1568,11 +2843,62 @@ class ActivityPage(RecordPage):
                     self.schedule_notice.setText("خطا: وابستگی فعالیت‌ها چرخه دارد؛ تاریخ‌های پیش‌بینی به‌روزرسانی نشدند. فعالیت‌ها: " + "، ".join(schedule.get("cycle_titles", [])))
                 else:
                     delayed = sum(1 for item in schedule["activities"] if item["delay_days"] > 0)
-                    self.schedule_notice.setText(f"موتور زمان‌بندی: {schedule['updated']} فعالیت بررسی شد؛ {delayed} فعالیت دارای تأخیر پیش‌بینی‌شده است. محاسبات بر مبنای روزهای برنامه‌ای هستند؛ تعطیلات ثبت‌شده از زمان‌بندی کنار گذاشته می‌شوند.")
+                    overdue = sum(1 for item in schedule["activities"] if item["forecast_status"] == "NOT_STARTED_OVERDUE")
+                    blocked = sum(1 for item in schedule["activities"] if item["forecast_status"] == "BLOCKED_BY_UNKNOWN_PREDECESSOR")
+                    rescheduled = sum(1 for item in schedule["activities"] if item["forecast_status"] == "RESCHEDULED")
+                    self.schedule_notice.setText(
+                        f"موتور زمان‌بندی: {schedule['updated']} فعالیت بررسی شد؛ "
+                        f"{delayed} دارای تأخیر، {overdue} شروع‌نشده و عقب‌افتاده، "
+                        f"{blocked} مسدود به علت پیش‌نیاز نامشخص و {rescheduled} زمان‌بندی مجددشده. "
+                        "محاسبات بر مبنای روزهای برنامه‌ای هستند؛ تعطیلات ثبت‌شده از زمان‌بندی کنار گذاشته می‌شوند."
+                    )
 
             self.table.setRowCount(len(self.records))
             for row_index, record in enumerate(self.records):
                 control = activity_control(conn, record["id"])
+                latest_actual = conn.execute(
+                    "SELECT MAX(actual_date) FROM activity_daily_actual WHERE activity_id=?",
+                    (record["id"],),
+                ).fetchone()[0]
+                latest_period = conn.execute(
+                    "SELECT period FROM activity_period WHERE activity_id=? AND source='EXCEL' "
+                    "AND COALESCE(actual_qty,0)>0 ORDER BY period DESC LIMIT 1",
+                    (record["id"],),
+                ).fetchone()
+                latest_actual_display = format_date(latest_actual) if latest_actual else (
+                    latest_period["period"] if latest_period else None
+                )
+                actual_cost_total = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(amount),0) FROM actual_finance_entry
+                    WHERE project_id=? AND activity_id=? AND entry_type='COST'
+                    """,
+                    (self.project_id, record["id"]),
+                ).fetchone()[0]
+                revenue_budget = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(amount),0) FROM revenue_entry
+                    WHERE project_id=? AND activity_id=?
+                      AND source IN ('EXCEL_ACTIVITY','MANUAL')
+                    """,
+                    (self.project_id, record["id"]),
+                ).fetchone()[0]
+                daily_actual_total = conn.execute(
+                    "SELECT COALESCE(SUM(quantity),0) FROM activity_daily_actual WHERE activity_id=?",
+                    (record["id"],),
+                ).fetchone()[0]
+                activity_quantity = max(0.0, float(record["quantity"] or 0))
+                unit_rate = float(revenue_budget or 0) / activity_quantity if activity_quantity else 0.0
+                calculated_revenue_total = float(daily_actual_total or 0) * unit_rate
+                forecast = forecast_by_id.get(int(record["id"]), {})
+                status_labels = {
+                    "COMPLETED": "تکمیل‌شده",
+                    "IN_PROGRESS": "در حال اجرا",
+                    "NOT_STARTED": "شروع‌نشده",
+                    "NOT_STARTED_OVERDUE": "شروع‌نشده و عقب‌افتاده",
+                    "BLOCKED_BY_UNKNOWN_PREDECESSOR": "مسدود؛ پایان پیش‌نیاز نامشخص",
+                    "RESCHEDULED": "زمان‌بندی مجددشده",
+                }
                 display_values = [
                     record["row_no"],
                     record["position"],
@@ -1588,7 +2914,12 @@ class ActivityPage(RecordPage):
                     f"{control['remaining_qty']:,.2f}",
                     f"{control['physical_progress_pct']:.1f}%",
                     format_date(record["forecast_finish"]),
-                    f"{record['delay_days'] or 0} روز",
+                    status_labels.get(forecast.get("forecast_status"), "نامشخص"),
+                    f"{forecast.get('overdue_days', 0)} روز",
+                    f"{forecast.get('delay_days', record['delay_days'] or 0)} روز",
+                    latest_actual_display or "—",
+                    f"{float(actual_cost_total or 0):,.0f}",
+                    f"{calculated_revenue_total:,.0f}",
                 ]
                 for column_index, value in enumerate(display_values):
                     item = QTableWidgetItem(str(value if value is not None else ""))
@@ -2213,7 +3544,7 @@ RESOURCE_FIELDS = [
 
 
 class ResourcePage(RecordPage):
-    def __init__(self, title, category):
+    def __init__(self, title, category, project_id=None):
         self.category = category
         query = """
             SELECT resource.*,
@@ -2283,6 +3614,7 @@ class ResourcePage(RecordPage):
             ],
             RESOURCE_FIELDS,
             "resource",
+            project_id=project_id,
             query_params=(category,) if category else (),
         )
         help_text = {
@@ -2333,7 +3665,7 @@ RISK_FIELDS = [
 
 
 class RiskPage(RecordPage):
-    def __init__(self):
+    def __init__(self, project_id=None):
         super().__init__(
             "ریسک و اقدامات اصلاحی",
             "SELECT * FROM risk WHERE project_id=? ORDER BY score DESC",
@@ -2350,6 +3682,7 @@ class RiskPage(RecordPage):
             ],
             RISK_FIELDS,
             "risk",
+            project_id=project_id,
         )
         help_notice = QLabel(
             "اینجا ریسک‌های پروژه و اقدام پیشنهادی را ثبت کن؛ برای هر ریسک احتمال، اثر، کنترل موجود و اقدام لازم را وارد کن. "
@@ -2373,9 +3706,9 @@ class ActivityCostResourcePage(QWidget):
 
     COST_CATEGORIES = ["مصالح", "ماشین‌آلات", "نیروی انسانی", "پیمانکار", "حمل", "سایر"]
 
-    def __init__(self, project_id=1):
+    def __init__(self, project_id=None):
         super().__init__()
-        self.project_id = project_id
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -2941,8 +4274,9 @@ class ActivityCostResourcePage(QWidget):
 
 
 class FinancePage(QWidget):
-    def __init__(self):
+    def __init__(self, project_id=None):
         super().__init__()
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -3092,7 +4426,7 @@ class FinancePage(QWidget):
         if activity_id is None:
             QMessageBox.warning(self, "فعالیت نامعتبر", "شناسه فعالیت در این ردیف پیدا نشد.")
             return
-        dialog = ActivityWorkspaceDialog(activity_id, 1, self)
+        dialog = ActivityWorkspaceDialog(activity_id, self.project_id, self)
         dialog.exec()
         self.refresh()
 
@@ -3100,30 +4434,35 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             rows = conn.execute(
-                "SELECT month, revenue, cost FROM monthly_finance WHERE project_id=1 ORDER BY id"
+                "SELECT month, revenue, cost FROM monthly_finance WHERE project_id=? ORDER BY id",
+                (self.project_id,),
             ).fetchall()
             totals = conn.execute(
-                "SELECT revenue, cost, balance FROM kpi WHERE project_id=1 ORDER BY id DESC LIMIT 1"
+                "SELECT revenue, cost, balance FROM kpi WHERE project_id=? ORDER BY id DESC LIMIT 1",
+                (self.project_id,),
             ).fetchone()
-            forecast = forecast_finance(conn, 1)
-            performance = finance_performance(conn, 1)
-            cost_coverage = activity_cost_coverage(conn, 1)
+            forecast = forecast_finance(conn, self.project_id)
+            performance = finance_performance(conn, self.project_id)
+            cost_coverage = activity_cost_coverage(conn, self.project_id)
             actual_entries = conn.execute(
                 """
                 SELECT e.*, a.row_no, a.title AS activity_title
                 FROM actual_finance_entry e
                 LEFT JOIN activity a ON a.id=e.activity_id
-                WHERE e.project_id=1
+                WHERE e.project_id=?
                 ORDER BY e.entry_date DESC, e.id DESC
-                """
+                """,
+                (self.project_id,),
             ).fetchall()
             activities = conn.execute(
-                "SELECT id,row_no,title,zone FROM activity WHERE project_id=1 ORDER BY row_no,id"
+                "SELECT id,row_no,title,zone FROM activity WHERE project_id=? ORDER BY row_no,id",
+                (self.project_id,),
             ).fetchall()
             allocation_rows = []
             for table_name, label in (("revenue_entry", "درآمد"), ("cost_entry", "هزینه")):
                 for entry in conn.execute(
-                    f"SELECT id,activity_id,period,category,amount FROM {table_name} WHERE project_id=1 ORDER BY period,id"
+                    f"SELECT id,activity_id,period,category,amount FROM {table_name} WHERE project_id=? ORDER BY period,id",
+                    (self.project_id,),
                 ).fetchall():
                     allocation_rows.append((table_name, label, entry))
         finally:
@@ -3317,8 +4656,8 @@ class FinancePage(QWidget):
                 selector = self.allocations_table.cellWidget(row_index, 4)
                 activity_id = selector.currentData() if selector is not None else None
                 conn.execute(
-                    f"UPDATE {table_name} SET activity_id=? WHERE id=? AND project_id=1",
-                    (activity_id, entry_id),
+                    f"UPDATE {table_name} SET activity_id=? WHERE id=? AND project_id=?",
+                    (activity_id, entry_id, self.project_id),
                 )
             conn.commit()
         except Exception:
@@ -3334,7 +4673,8 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             activities = conn.execute(
-                "SELECT id,row_no,title,zone FROM activity WHERE project_id=1 ORDER BY row_no,id"
+                "SELECT id,row_no,title,zone FROM activity WHERE project_id=? ORDER BY row_no,id",
+                (self.project_id,),
             ).fetchall()
         finally:
             conn.close()
@@ -3374,7 +4714,7 @@ class FinancePage(QWidget):
             try:
                 record_actual(
                     conn,
-                    project_id=1,
+                    project_id=self.project_id,
                     entry_date=normalized_date,
                     period=values["period"],
                     entry_type=entry_type,
@@ -3406,8 +4746,8 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             existing = conn.execute(
-                "SELECT * FROM actual_finance_entry WHERE id=? AND project_id=1 AND source='MANUAL'",
-                (entry_id,),
+                "SELECT * FROM actual_finance_entry WHERE id=? AND project_id=? AND source='MANUAL'",
+                (entry_id, self.project_id),
             ).fetchone()
         finally:
             conn.close()
@@ -3431,8 +4771,8 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             conn.execute(
-                "DELETE FROM actual_finance_entry WHERE id=? AND project_id=1 AND source='MANUAL'",
-                (entry_id,),
+                "DELETE FROM actual_finance_entry WHERE id=? AND project_id=? AND source='MANUAL'",
+                (entry_id, self.project_id),
             )
             conn.commit()
         finally:
@@ -3441,8 +4781,9 @@ class FinancePage(QWidget):
 
 
 class ReportsPage(QWidget):
-    def __init__(self):
+    def __init__(self, project_id=None):
         super().__init__()
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         layout = QVBoxLayout(self)
         title = QLabel("گزارش‌ها")
@@ -3510,7 +4851,7 @@ class ReportsPage(QWidget):
 
         conn = connect()
         try:
-            rows = conn.execute(query, (1,)).fetchall()
+            rows = conn.execute(query, (self.project_id,)).fetchall()
         finally:
             conn.close()
 
@@ -3564,6 +4905,18 @@ class SettingsPage(QWidget):
         backup_note.setWordWrap(True)
         backup_note.setStyleSheet(f"color:{MUTED};")
         layout.addWidget(backup_note)
+
+        restore_button = QPushButton("بازیابی نسخه پشتیبان")
+        restore_button.clicked.connect(self.restore_database)
+        layout.addWidget(restore_button)
+        restore_note = QLabel(
+            "بازیابی، دیتابیس فعال را جایگزین می‌کند. پیش از جایگزینی، "
+            "در صورت وجود دیتابیس فعلی یک نسخه ایمنی خودکار ساخته می‌شود."
+        )
+        restore_note.setWordWrap(True)
+        restore_note.setStyleSheet(f"color:{MUTED};")
+        layout.addWidget(restore_note)
+
         button = QPushButton("انتخاب و ورود فایل Excel")
         button.clicked.connect(self.import_excel)
         layout.addWidget(button)
@@ -3589,12 +4942,52 @@ class SettingsPage(QWidget):
         if target.suffix.lower() != ".db":
             target = target.with_suffix(".db")
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        except OSError as error:
+            backup_path = create_database_backup(source, target)
+        except (OSError, sqlite3.Error, ValueError) as error:
             QMessageBox.critical(self, "خطای نسخه پشتیبان", str(error))
             return
-        QMessageBox.information(self, "نسخه پشتیبان", f"نسخه پشتیبان ذخیره شد:\n{target}")
+        QMessageBox.information(
+            self,
+            "نسخه پشتیبان",
+            f"نسخه پشتیبان سالم ذخیره شد:\n{backup_path}",
+        )
+
+    def restore_database(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            self,
+            "انتخاب نسخه پشتیبان دیتابیس",
+            str(Path.home()),
+            "SQLite database (*.db *.sqlite *.sqlite3)",
+        )
+        if not path:
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "تأیید بازیابی دیتابیس",
+            "با ادامه عملیات، اطلاعات دیتابیس فعال با نسخه پشتیبان جایگزین می‌شود.\n"
+            "ابتدا سلامت و ساختار فایل بررسی خواهد شد و از دیتابیس فعلی "
+            "یک نسخه ایمنی خودکار تهیه می‌شود.\n\n"
+            f"فایل انتخاب‌شده:\n{path}\n\nآیا بازیابی انجام شود؟",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        try:
+            safety_backup = restore_database_from_backup(path, DB_PATH)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            QMessageBox.critical(self, "خطای بازیابی دیتابیس", str(error))
+            return
+
+        self.imported_callback()
+        details = (
+            f"دیتابیس با موفقیت بازیابی شد.\n\nنسخه ایمنی اطلاعات قبلی:\n{safety_backup}"
+            if safety_backup
+            else "دیتابیس با موفقیت بازیابی شد. دیتابیس قبلی وجود نداشت."
+        )
+        QMessageBox.information(self, "بازیابی دیتابیس", details)
 
     def import_excel(self):
         path, _filter = QFileDialog.getOpenFileName(

@@ -7,6 +7,7 @@ on:
       - feature/schedule-finance-resource-forecast
       - feature/actual-finance-eac
       - feature/activity-cost-resource-planning
+      - fix/activity-daily-workspace
   pull_request:
     branches:
       - main
