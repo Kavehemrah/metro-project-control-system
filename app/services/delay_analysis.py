@@ -164,19 +164,19 @@ def analyze_project_delay(
             baseline_cpm_by_id.get(activity_id, {}).get("critical")
         )
 
-        if live.get("uncertain") or comparison_finish is None:
+        if live.get("forecast_status") == "NOT_STARTED_OVERDUE":
+            signal = "NOT_STARTED_OVERDUE"
+        elif live.get("uncertain") or comparison_finish is None:
             signal = "FORECAST_UNCERTAIN"
-        elif live.get("dependency_violations"):
-            signal = "DEPENDENCY_SEQUENCE_WARNING"
         elif variance_calendar is not None and variance_calendar > 0:
             if live.get("forecast_status") == "COMPLETED":
                 signal = "COMPLETED_LATE"
             elif live.get("forecast_status") == "IN_PROGRESS":
                 signal = "REMAINING_WORK_FORECAST_LATE"
-            elif live.get("forecast_status") == "NOT_STARTED_OVERDUE":
-                signal = "NOT_STARTED_OVERDUE"
             else:
                 signal = "PROJECTED_FINISH_LATE"
+        elif live.get("dependency_violations"):
+            signal = "DEPENDENCY_SEQUENCE_WARNING"
         else:
             signal = "NO_FINISH_DELAY_IDENTIFIED"
 
