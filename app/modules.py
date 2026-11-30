@@ -1,7 +1,6 @@
 import csv
 import sqlite3
 from datetime import date
-import shutil
 import zipfile
 from pathlib import Path
 
@@ -65,6 +64,10 @@ from .services.activity_costs import (
     activity_resource_forecast,
 )
 from .ui import BLUE, MUTED, TEXT
+from .services.database_safety import (
+    create_database_backup,
+    restore_database_from_backup,
+)
 
 
 def _configure_table(table, headers):
@@ -4830,6 +4833,18 @@ class SettingsPage(QWidget):
         backup_note.setWordWrap(True)
         backup_note.setStyleSheet(f"color:{MUTED};")
         layout.addWidget(backup_note)
+
+        restore_button = QPushButton("بازیابی نسخه پشتیبان")
+        restore_button.clicked.connect(self.restore_database)
+        layout.addWidget(restore_button)
+        restore_note = QLabel(
+            "بازیابی، دیتابیس فعال را جایگزین می‌کند. پیش از جایگزینی، "
+            "در صورت وجود دیتابیس فعلی یک نسخه ایمنی خودکار ساخته می‌شود."
+        )
+        restore_note.setWordWrap(True)
+        restore_note.setStyleSheet(f"color:{MUTED};")
+        layout.addWidget(restore_note)
+
         button = QPushButton("انتخاب و ورود فایل Excel")
         button.clicked.connect(self.import_excel)
         layout.addWidget(button)
@@ -4855,12 +4870,52 @@ class SettingsPage(QWidget):
         if target.suffix.lower() != ".db":
             target = target.with_suffix(".db")
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        except OSError as error:
+            backup_path = create_database_backup(source, target)
+        except (OSError, sqlite3.Error, ValueError) as error:
             QMessageBox.critical(self, "خطای نسخه پشتیبان", str(error))
             return
-        QMessageBox.information(self, "نسخه پشتیبان", f"نسخه پشتیبان ذخیره شد:\n{target}")
+        QMessageBox.information(
+            self,
+            "نسخه پشتیبان",
+            f"نسخه پشتیبان سالم ذخیره شد:\n{backup_path}",
+        )
+
+    def restore_database(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            self,
+            "انتخاب نسخه پشتیبان دیتابیس",
+            str(Path.home()),
+            "SQLite database (*.db *.sqlite *.sqlite3)",
+        )
+        if not path:
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "تأیید بازیابی دیتابیس",
+            "با ادامه عملیات، اطلاعات دیتابیس فعال با نسخه پشتیبان جایگزین می‌شود.\n"
+            "ابتدا سلامت و ساختار فایل بررسی خواهد شد و از دیتابیس فعلی "
+            "یک نسخه ایمنی خودکار تهیه می‌شود.\n\n"
+            f"فایل انتخاب‌شده:\n{path}\n\nآیا بازیابی انجام شود؟",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        try:
+            safety_backup = restore_database_from_backup(path, DB_PATH)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            QMessageBox.critical(self, "خطای بازیابی دیتابیس", str(error))
+            return
+
+        self.imported_callback()
+        details = (
+            f"دیتابیس با موفقیت بازیابی شد.\n\nنسخه ایمنی اطلاعات قبلی:\n{safety_backup}"
+            if safety_backup
+            else "دیتابیس با موفقیت بازیابی شد. دیتابیس قبلی وجود نداشت."
+        )
+        QMessageBox.information(self, "بازیابی دیتابیس", details)
 
     def import_excel(self):
         path, _filter = QFileDialog.getOpenFileName(
