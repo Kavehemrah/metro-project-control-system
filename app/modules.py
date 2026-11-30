@@ -296,7 +296,15 @@ class ProjectDelayAnalysisDialog(QDialog):
         else:
             finish_text = format_date(project_finish) if project_finish else "—"
         variance = report.get("project_finish_variance_calendar_days")
-        if variance is None:
+        if variance is None and report.get("project_finish_indeterminate"):
+            known_variance = report.get("known_project_finish_variance_calendar_days")
+            variance_text = (
+                f"حداقل {known_variance} روز تقویمی تأخیر در شبکه قابل محاسبه؛ "
+                "پایان قطعی پروژه نامشخص"
+                if known_variance is not None and known_variance > 0
+                else "نامشخص؛ بخشی از شبکه پایان قابل برآورد ندارد"
+            )
+        elif variance is None:
             variance_text = "نامشخص"
         elif variance > 0:
             variance_text = f"{variance} روز تقویمی تأخیر"
