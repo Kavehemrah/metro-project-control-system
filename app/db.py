@@ -339,6 +339,7 @@ CREATE TABLE IF NOT EXISTS delay_event (
     assessed_impact_days REAL,
     approved_eot_days REAL,
     impact_baseline_id INTEGER,
+    impact_mode TEXT NOT NULL DEFAULT 'DURATION_EXTENSION',
     status TEXT NOT NULL DEFAULT 'باز',
     assessment_notes TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -426,6 +427,11 @@ def _add_missing_columns(conn):
         conn.execute(
             "ALTER TABLE delay_event ADD COLUMN impact_baseline_id INTEGER "
             "REFERENCES schedule_baseline(id) ON DELETE SET NULL"
+        )
+    if "impact_mode" not in delay_event_columns:
+        conn.execute(
+            "ALTER TABLE delay_event ADD COLUMN impact_mode TEXT NOT NULL "
+            "DEFAULT 'DURATION_EXTENSION'"
         )
 
     finance_columns = {
