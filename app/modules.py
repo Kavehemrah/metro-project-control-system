@@ -129,6 +129,7 @@ class DynamicCriticalPathDialog(QDialog):
 
         explanation = QLabel(
             "این تحلیل بر مبنای عملکرد واقعی، مانده کار، نرخ تولید مشاهده‌شده و روابط پیش‌نیازی است. "
+            "برای فعالیت در حال اجرا، «شروع زودترین» تاریخ شروع کار باقی‌مانده است و شروع واقعی جداگانه نمایش داده می‌شود. "
             "فعالیت‌های عقب‌افتاده‌ای که شروع واقعی ندارند و توالی‌های وابسته به آن‌ها تاریخ ساختگی نمی‌گیرند. "
             "مسیر بحرانی قطعی فقط وقتی اعلام می‌شود که پایان تمام فعالیت‌های پروژه قابل برآورد باشد."
         )
@@ -155,7 +156,7 @@ class DynamicCriticalPathDialog(QDialog):
             self.table,
             [
                 "ردیف", "شرح فعالیت", "وضعیت", "مدت باقی‌مانده",
-                "شروع زودترین", "پایان زودترین",
+                "شروع واقعی", "شروع زودترین", "پایان زودترین",
                 "شروع دیرترین", "پایان دیرترین",
                 "شناوری کل (روز برنامه‌ای)", "تحلیل", "ملاحظات",
             ],
@@ -232,6 +233,7 @@ class DynamicCriticalPathDialog(QDialog):
                 row.get("title") or "",
                 status,
                 remaining_text,
+                format_date(row.get("actual_start")) if row.get("actual_start") else "—",
                 format_date(row.get("earliest_start")) if row.get("earliest_start") else "—",
                 format_date(row.get("earliest_finish")) if row.get("earliest_finish") else "—",
                 format_date(row.get("latest_start")) if row.get("latest_start") else "—",
@@ -246,11 +248,11 @@ class DynamicCriticalPathDialog(QDialog):
                     item.setData(Qt.UserRole, int(value))
                 elif column == 3:
                     item.setData(Qt.UserRole, remaining if remaining is not None else -1)
-                elif column == 8:
+                elif column == 9:
                     item.setData(Qt.UserRole, float_days if float_days is not None else -10**9)
-                elif column in (4, 5, 6, 7):
+                elif column in (4, 5, 6, 7, 8):
                     date_value = row.get((
-                        "earliest_start", "earliest_finish",
+                        "actual_start", "earliest_start", "earliest_finish",
                         "latest_start", "latest_finish",
                     )[column - 4])
                     item.setData(
