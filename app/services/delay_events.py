@@ -95,6 +95,8 @@ def _validated_values(values):
 
     activity_id = data.get("affected_activity_id")
     data["affected_activity_id"] = int(activity_id) if activity_id not in (None, "") else None
+    baseline_id = data.get("impact_baseline_id")
+    data["impact_baseline_id"] = int(baseline_id) if baseline_id not in (None, "") else None
     for key in ("notice_reference", "evidence_reference"):
         data[key] = str(data.get(key) or "").strip() or None
     return data
@@ -125,9 +127,11 @@ def list_delay_events(conn, project_id: int) -> list[dict]:
         dict(row)
         for row in conn.execute(
             """
-            SELECT e.*, a.row_no AS activity_row_no, a.title AS activity_title
+            SELECT e.*, a.row_no AS activity_row_no, a.title AS activity_title,
+                   b.name AS impact_baseline_name, b.created_at AS impact_baseline_created_at
             FROM delay_event AS e
             LEFT JOIN activity AS a ON a.id=e.affected_activity_id
+            LEFT JOIN schedule_baseline AS b ON b.id=e.impact_baseline_id
             WHERE e.project_id=?
             ORDER BY
                 CASE e.status
@@ -154,11 +158,19 @@ def create_delay_event(conn, project_id: int, values: dict) -> int:
         if activity is None:
             raise ValueError("فعالیت انتخاب‌شده متعلق به این پروژه نیست.")
 
+    if data["impact_baseline_id"] is not None:
+        baseline = conn.execute(
+            "SELECT id FROM schedule_baseline WHERE id=? AND project_id=?",
+            (data["impact_baseline_id"], project_id),
+        ).fetchone()
+        if baseline is None:
+            raise ValueError("خط مبنای انتخاب‌شده متعلق به این پروژه نیست.")
+
     keys = [
         "title", "description", "cause_category", "responsible_party",
         "affected_activity_id", "start_date", "end_date", "notice_date",
         "notice_reference", "evidence_reference", "claimed_impact_days",
-        "assessed_impact_days", "approved_eot_days", "status", "assessment_notes",
+        "assessed_impact_days", "approved_eot_days", "impact_baseline_id", "status", "assessment_notes",
     ]
     cursor = conn.execute(
         f"INSERT INTO delay_event(project_id,{','.join(keys)}) "
