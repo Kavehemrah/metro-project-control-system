@@ -90,5 +90,5 @@ def test_unknown_overdue_activity_keeps_project_finish_indeterminate(tmp_path):
 
     assert report["project_finish_indeterminate"] is True
     assert report["project_finish"] is None
-    assert item["delay_signal"] == "FORECAST_UNCERTAIN"
+    assert item["delay_signal"] == "NOT_STARTED_OVERDUE"
     assert item["finish_variance_calendar_days"] is None
