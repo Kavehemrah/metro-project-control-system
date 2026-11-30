@@ -736,11 +736,12 @@ def test_project_delay_analysis_dialog_displays_baseline_variance_and_responsibi
     dialog = modules.ProjectDelayAnalysisDialog(report)
 
     assert dialog.table.rowCount() == 1
-    assert dialog.table.columnCount() == 10
+    assert dialog.table.columnCount() == 11
     assert dialog.table.item(0, 1).text() == "جوشکاری ریل"
     assert dialog.table.item(0, 5).text() == "5"
     assert dialog.table.item(0, 8).text() == "پیش‌بینی تأخیر ناشی از مانده کار"
     assert dialog.table.item(0, 9).text() == "بله"
+    assert dialog.table.item(0, 10).text() == "—"
 
     dialog.close()
     assert app is not None
