@@ -200,6 +200,14 @@ def update_delay_event(conn, project_id: int, event_id: int, values: dict) -> No
         if activity is None:
             raise ValueError("فعالیت انتخاب‌شده متعلق به این پروژه نیست.")
 
+    if data["impact_baseline_id"] is not None:
+        baseline = conn.execute(
+            "SELECT id FROM schedule_baseline WHERE id=? AND project_id=?",
+            (data["impact_baseline_id"], project_id),
+        ).fetchone()
+        if baseline is None:
+            raise ValueError("خط مبنای انتخاب‌شده متعلق به این پروژه نیست.")
+
     keys = [
         "title", "description", "cause_category", "responsible_party",
         "affected_activity_id", "start_date", "end_date", "notice_date",
