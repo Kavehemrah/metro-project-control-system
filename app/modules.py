@@ -724,13 +724,6 @@ class RecordDialog(QDialog):
                     widget.addItem(item_label, item_id)
                 index = widget.findData(value)
                 widget.setCurrentIndex(index if index >= 0 else 0)
-            elif kind == "resource":
-                widget = QComboBox()
-                widget.addItem("انتخاب منبع", None)
-                for resource_id, resource_label in options["choices"]:
-                    widget.addItem(resource_label, resource_id)
-                index = widget.findData(value)
-                widget.setCurrentIndex(index if index >= 0 else 0)
             else:
                 raise ValueError(f"Unsupported field type: {kind}")
             if options.get("hint"):
