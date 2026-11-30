@@ -13,13 +13,17 @@ def _project(conn):
 def _activity(
     conn,
     title,
-    start="2026-10-01",
-    finish="2026-10-30",
+    start="2026-10-16",
+    finish=None,
     duration=3,
     quantity=10,
     daily_target=2,
     baseline_actual=0,
 ):
+    if finish is None:
+        finish = (
+            date.fromisoformat(start) + __import__("datetime").timedelta(days=duration - 1)
+        ).isoformat()
     return conn.execute(
         """
         INSERT INTO activity(
@@ -135,7 +139,7 @@ def test_explicit_holidays_are_skipped_in_dynamic_remaining_work(tmp_path):
     conn = connect(tmp_path / "dynamic-holiday.db")
     _project(conn)
     activity = _activity(
-        conn, "Holiday work", "2026-10-01", "2026-10-30",
+        conn, "Holiday work", "2026-10-17", "2026-10-18",
         duration=2, quantity=10,
     )
     conn.execute(
