@@ -140,3 +140,121 @@ def test_delay_event_concurrency_dialog_displays_overlap_windows_and_pair_result
     assert dialog.pair_table.item(0, 5).text() == "اثر بالقوه هم‌زمان بر پایان پروژه"
     dialog.close()
     app.processEvents()
+
+
+def test_delay_event_combined_impact_dialog_displays_individual_and_network_effects():
+    app = QApplication.instance() or QApplication([])
+    from datetime import date
+
+    report = {
+        "events": [
+            {
+                "event_id": 1,
+                "title": "عدم تحویل ریل",
+                "activity_id": 10,
+                "activity_title": "ریل‌گذاری",
+                "applied_impact_days": 2,
+                "impact_mode_label": "افزایش مدت فعالیت",
+            },
+            {
+                "event_id": 2,
+                "title": "محدودیت تنظیم",
+                "activity_id": 11,
+                "activity_title": "تنظیم خط",
+                "applied_impact_days": 2,
+                "impact_mode_label": "تعویق شروع فعالیت",
+            },
+        ],
+        "individual_results": [
+            {
+                "event_id": 1,
+                "title": "عدم تحویل ریل",
+                "activity_title": "ریل‌گذاری",
+                "applied_impact_days": 2,
+                "impact_mode_label": "افزایش مدت فعالیت",
+                "individual_net_project_impact_days": 2,
+            },
+            {
+                "event_id": 2,
+                "title": "محدودیت تنظیم",
+                "activity_title": "تنظیم خط",
+                "applied_impact_days": 2,
+                "impact_mode_label": "تعویق شروع فعالیت",
+                "individual_net_project_impact_days": 2,
+            },
+        ],
+        "baseline_name": "به‌روزرسانی پیش از رویداد",
+        "baseline_created_at": "2026-11-30 10:00:00",
+        "overlap_start": date(2099, 1, 4),
+        "overlap_end": date(2099, 1, 5),
+        "overlap_calendar_days": 2,
+        "pre_event_project_finish": date(2099, 1, 5),
+        "combined_project_finish": date(2099, 1, 9),
+        "combined_net_project_impact_scheduled_days": 4,
+        "combined_net_project_impact_calendar_days": 4,
+        "total_applied_event_days": 4,
+        "sum_of_individual_project_impacts_days": 4,
+        "non_additive_difference_days": 0,
+        "qualification": "اثر ترکیبی با اجرای مجدد CPM محاسبه شده است.",
+        "activity_impacts": [
+            {
+                "title": "ریل‌گذاری",
+                "before_finish": date(2099, 1, 3),
+                "after_finish": date(2099, 1, 5),
+                "finish_shift_days": 2,
+                "critical_before": True,
+                "critical_after": True,
+            },
+            {
+                "title": "تنظیم خط",
+                "before_finish": date(2099, 1, 5),
+                "after_finish": date(2099, 1, 9),
+                "finish_shift_days": 4,
+                "critical_before": True,
+                "critical_after": True,
+            },
+        ],
+    }
+
+    dialog = modules.DelayEventCombinedImpactDialog(report)
+    assert dialog.event_table.rowCount() == 2
+    assert dialog.event_table.item(0, 5).text() == "2"
+    assert dialog.activity_table.rowCount() == 2
+    assert dialog.activity_table.item(1, 3).text() == "4"
+    dialog.close()
+    app.processEvents()
+
+
+def test_delay_event_concurrency_dialog_exposes_combined_analysis_for_selected_window():
+    app = QApplication.instance() or QApplication([])
+    from datetime import date
+
+    report = {
+        "as_of": date(2099, 1, 10),
+        "event_count": 2,
+        "overlap_pair_count": 1,
+        "overlap_window_count": 1,
+        "excluded_rejected_count": 0,
+        "qualification": "گزارش غربالگری است.",
+        "unresolved_events": [],
+        "overlap_windows": [
+            {
+                "start_date": date(2099, 1, 4),
+                "end_date": date(2099, 1, 5),
+                "calendar_days": 2,
+                "event_ids": [11, 12],
+                "events": [
+                    {"id": 11, "title": "رویداد اول", "activity_title": "ریل‌گذاری"},
+                    {"id": 12, "title": "رویداد دوم", "activity_title": "تنظیم خط"},
+                ],
+            }
+        ],
+        "pairs": [],
+    }
+
+    dialog = modules.DelayEventConcurrencyDialog(report)
+    assert dialog.window_table.rowCount() == 1
+    assert dialog.combined_button.text() == "تحلیل ترکیبی پنجره منتخب"
+    assert dialog.windows[0]["event_ids"] == [11, 12]
+    dialog.close()
+    app.processEvents()
