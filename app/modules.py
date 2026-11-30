@@ -39,6 +39,7 @@ from .services.dates import format_date, normalize_date
 from .services.forecast import calculate_schedule, forecast_finance
 from .services.dynamic_critical_path import calculate_dynamic_critical_path
 from .services.delay_analysis import analyze_project_delay
+from .services.delay_event_impact import analyze_delay_event_impact
 from .services.delay_events import (
     CAUSE_CATEGORIES,
     EVENT_STATUSES,
@@ -424,8 +425,9 @@ class DelayEventRegisterDialog(QDialog):
         self.add_button = QPushButton("ثبت رویداد جدید")
         self.edit_button = QPushButton("ویرایش رویداد")
         self.history_button = QPushButton("سابقه تغییرات")
+        self.impact_button = QPushButton("تحلیل اثر زمانی رویداد")
         self.refresh_button = QPushButton("بروزرسانی")
-        for button in (self.add_button, self.edit_button, self.history_button, self.refresh_button):
+        for button in (self.add_button, self.edit_button, self.history_button, self.impact_button, self.refresh_button):
             actions.addWidget(button)
         actions.addStretch()
         root.addLayout(actions)
@@ -433,12 +435,13 @@ class DelayEventRegisterDialog(QDialog):
         self.table = QTableWidget()
         _configure_table(
             self.table,
-            ["شناسه", "عنوان رویداد", "فعالیت مرتبط", "دسته علت", "عامل منتسب", "شروع", "پایان", "ادعای اثر (روز)", "ارزیابی (روز)", "تمدید مصوب (روز)", "وضعیت", "آخرین ویرایش"],
+            ["شناسه", "عنوان رویداد", "فعالیت مرتبط", "خط مبنای پیش از رویداد", "دسته علت", "عامل منتسب", "شروع", "پایان", "ادعای اثر (روز)", "ارزیابی (روز)", "تمدید مصوب (روز)", "وضعیت", "آخرین ویرایش"],
         )
         root.addWidget(self.table, 1)
         self.add_button.clicked.connect(self.add_event)
         self.edit_button.clicked.connect(self.edit_event)
         self.history_button.clicked.connect(self.show_history)
+        self.impact_button.clicked.connect(self.show_impact_analysis)
         self.refresh_button.clicked.connect(self.refresh)
         self.table.cellDoubleClicked.connect(lambda _row, _column: self.edit_event())
         self.refresh()
@@ -450,17 +453,26 @@ class DelayEventRegisterDialog(QDialog):
                 "SELECT id, row_no, title, position, zone FROM activity WHERE project_id=? ORDER BY row_no, id",
                 (self.project_id,),
             ).fetchall()
+            baselines = conn.execute(
+                "SELECT id, name, created_at FROM schedule_baseline WHERE project_id=? ORDER BY id DESC",
+                (self.project_id,),
+            ).fetchall()
         finally:
             conn.close()
         choices = [
             (int(row["id"]), f"{row['row_no'] or row['id']} | {row['title'] or 'بدون شرح'} | {row['position'] or ''} {row['zone'] or ''}".strip())
             for row in activities
         ]
+        baseline_choices = [
+            (int(row["id"]), f"{row['name']} | {row['created_at']}")
+            for row in baselines
+        ]
         return [
             ("title", "عنوان رویداد *", "text", {}),
             ("cause_category", "دسته علت *", "choice", {"choices": list(CAUSE_CATEGORIES)}),
             ("description", "شرح واقعه و توالی رخدادها", "multiline", {"section": "شرح و ارتباط"}),
             ("affected_activity_id", "فعالیت مرتبط", "activity", {"choices": choices, "section": "شرح و ارتباط"}),
+            ("impact_baseline_id", "خط مبنای به‌روزرسانی‌شده پیش از رویداد", "baseline", {"choices": baseline_choices, "section": "شرح و ارتباط", "hint": "برای TIA معتبر، این نسخه باید پیش از تاریخ شروع رویداد و ترجیحاً بلافاصله قبل از آن ثبت شده باشد."}),
             ("responsible_party", "عامل منتسب / مورد بررسی", "choice", {"choices": list(RESPONSIBLE_PARTIES), "default": "نامشخص", "section": "انتساب و زمان"}),
             ("start_date", "تاریخ شروع", "date", {"section": "انتساب و زمان"}),
             ("end_date", "تاریخ پایان", "date", {"section": "انتساب و زمان"}),
@@ -484,6 +496,7 @@ class DelayEventRegisterDialog(QDialog):
         for row_index, record in enumerate(self.records):
             values = [
                 record["id"], record["title"], record["activity_title"] or "—",
+                record["impact_baseline_name"] or "—",
                 record["cause_category"], record["responsible_party"],
                 format_date(record["start_date"]) if record["start_date"] else "—",
                 format_date(record["end_date"]) if record["end_date"] else "—",
@@ -553,6 +566,21 @@ class DelayEventRegisterDialog(QDialog):
             conn.close()
         self.refresh()
 
+    def show_impact_analysis(self):
+        record = self._selected_event()
+        if record is None:
+            return
+        conn = connect()
+        try:
+            report = analyze_delay_event_impact(conn, int(record["id"]))
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.information(self, "تحلیل اثر زمانی رویداد", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = DelayEventImpactDialog(report, self)
+        dialog.exec()
+
     def show_history(self):
         record = self._selected_event()
         if record is None:
@@ -585,6 +613,62 @@ class DelayEventRegisterDialog(QDialog):
         buttons.accepted.connect(dialog.accept)
         layout.addWidget(buttons)
         dialog.exec()
+
+
+class DelayEventImpactDialog(QDialog):
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل اثر زمانی رویداد (TIA)")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1100, 650)
+        root = QVBoxLayout(self)
+
+        net_days = int(report["net_project_impact_scheduled_days"])
+        net_calendar = int(report["net_project_impact_calendar_days"])
+        absorbed = int(report["float_absorbed_days"])
+        summary = QLabel(
+            f"رویداد: {report['event_title']}    "
+            f"فعالیت متأثر: {report['affected_activity_title']}\n"
+            f"خط مبنای پیش از رویداد: {report['baseline_name']} "
+            f"({report['baseline_created_at']})\n"
+            f"پایان شبکه بدون رویداد: {format_date(report['pre_event_project_finish'])}    "
+            f"پایان با اثر رویداد: {format_date(report['impacted_project_finish'])}\n"
+            f"اثر خالص بر پایان پروژه: {net_days} روز برنامه‌ای / {net_calendar} روز تقویمی    "
+            f"اثر جذب‌شده توسط شناوری شبکه: {absorbed} روز برنامه‌ای"
+        )
+        summary.setWordWrap(True)
+        root.addWidget(summary)
+
+        note = QLabel(
+            report["qualification"] + "\n" + report["rounding_note"]
+        )
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            ["فعالیت", "پایان بدون رویداد", "پایان با رویداد", "جابجایی (روز برنامه‌ای)", "بحرانی قبل", "بحرانی بعد"],
+        )
+        rows = report.get("activity_impacts", [])
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            values = [
+                row["title"],
+                format_date(row["before_finish"]),
+                format_date(row["after_finish"]),
+                row["finish_shift_days"],
+                "بله" if row["critical_before"] else "خیر",
+                "بله" if row["critical_after"] else "خیر",
+            ]
+            for column, value in enumerate(values):
+                self.table.setItem(index, column, QTableWidgetItem(str(value)))
+        root.addWidget(self.table, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        root.addWidget(buttons)
 
 
 class RecordDialog(QDialog):
@@ -628,11 +712,16 @@ class RecordDialog(QDialog):
                 widget.addItems(options["choices"])
                 if value in options["choices"]:
                     widget.setCurrentText(value)
-            elif kind == "activity":
+            elif kind in ("activity", "baseline", "resource"):
                 widget = QComboBox()
-                widget.addItem("بدون تخصیص به فعالیت", None)
-                for activity_id, activity_label in options["choices"]:
-                    widget.addItem(activity_label, activity_id)
+                empty_label = {
+                    "activity": "بدون تخصیص به فعالیت",
+                    "baseline": "انتخاب خط مبنای پیش از رویداد",
+                    "resource": "انتخاب منبع",
+                }[kind]
+                widget.addItem(empty_label, None)
+                for item_id, item_label in options["choices"]:
+                    widget.addItem(item_label, item_id)
                 index = widget.findData(value)
                 widget.setCurrentIndex(index if index >= 0 else 0)
             elif kind == "resource":
@@ -682,7 +771,7 @@ class RecordDialog(QDialog):
                 result[key] = widget.text().strip() or None
             elif kind == "choice":
                 result[key] = widget.currentText()
-            elif kind in ("activity", "resource"):
+            elif kind in ("activity", "baseline", "resource"):
                 result[key] = widget.currentData()
             else:
                 value = widget.value()
