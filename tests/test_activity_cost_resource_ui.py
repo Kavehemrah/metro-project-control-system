@@ -745,3 +745,92 @@ def test_project_delay_analysis_dialog_displays_baseline_variance_and_responsibi
 
     dialog.close()
     assert app is not None
+
+
+def test_schedule_tools_dialog_groups_all_advanced_actions_and_dispatches():
+    app = QApplication.instance() or QApplication([])
+    calls = []
+
+    class Actions:
+        def manage_dependencies(self):
+            calls.append("dependencies")
+
+        def manage_daily_plan(self):
+            calls.append("daily_plan")
+
+        def manage_holidays(self):
+            calls.append("holidays")
+
+        def show_critical_path(self):
+            calls.append("dynamic_critical_path")
+
+        def show_baseline_critical_path(self):
+            calls.append("baseline_cpm")
+
+        def capture_schedule_baseline(self):
+            calls.append("capture_baseline")
+
+        def show_baseline_comparison(self):
+            calls.append("compare_baseline")
+
+        def show_delay_analysis(self):
+            calls.append("delay_analysis")
+
+        def show_delay_events(self):
+            calls.append("delay_events")
+
+    dialog = modules.ScheduleToolsDialog(Actions())
+
+    assert len(dialog.tool_buttons) == 9
+    assert [group.title() for group in dialog.findChildren(modules.QGroupBox)] == [
+        "برنامه‌ریزی و تقویم",
+        "تحلیل زمان‌بندی",
+        "خط مبنا و کنترل تأخیر",
+    ]
+
+    dialog.tool_buttons["مدیریت پیش‌نیازها"].click()
+    dialog.tool_buttons["دفتر رویدادهای تأخیر"].click()
+    assert calls == ["dependencies", "delay_events"]
+
+    dialog.close()
+    assert app is not None
+
+
+def test_activity_page_replaces_advanced_toolbar_buttons_with_one_launcher(
+    monkeypatch, tmp_path
+):
+    app = QApplication.instance() or QApplication([])
+    db_path = tmp_path / "activity-schedule-toolbar.db"
+    conn = db_connect(db_path)
+    conn.execute("INSERT INTO project(id,name) VALUES(1,'Schedule toolbar test')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(modules, "connect", lambda: db_connect(db_path))
+    opened = {}
+
+    class FakeScheduleToolsDialog:
+        def __init__(self, activity_page, parent):
+            opened["page"] = activity_page
+            opened["parent"] = parent
+
+        def exec(self):
+            opened["executed"] = True
+            return 0
+
+    monkeypatch.setattr(modules, "ScheduleToolsDialog", FakeScheduleToolsDialog)
+    page = modules.ActivityPage("برنامه اجرایی", project_id=1)
+
+    assert page.schedule_tools_button.text() == "ابزارهای زمان‌بندی و کنترل تأخیر"
+    visible_button_labels = [
+        button.text() for button in page.findChildren(modules.QPushButton)
+    ]
+    assert "مدیریت پیش‌نیازها" not in visible_button_labels
+    assert "مسیر بحرانی پویا" not in visible_button_labels
+    assert "مدیریت برنامه روزانه" not in visible_button_labels
+
+    page.schedule_tools_button.click()
+    assert opened == {"page": page, "parent": page, "executed": True}
+
+    page.close()
+    assert app is not None
