@@ -556,7 +556,10 @@ def calculate_dynamic_critical_path(
         "known_project_finish": known_project_finish,
         "project_finish": None if project_finish_indeterminate else known_project_finish,
         "project_duration_days": (
-            max(0, known_finish_idx + 1) if known_finish_idx is not None else 0
+            count_scheduled_days(next_workday, known_project_finish, holidays)
+            if known_project_finish is not None
+            and known_project_finish >= next_workday
+            else 0
         ),
         "project_finish_indeterminate": project_finish_indeterminate,
         "dependency_violations": violations,
