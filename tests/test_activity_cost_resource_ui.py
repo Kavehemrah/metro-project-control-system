@@ -424,9 +424,9 @@ def test_activity_row_click_opens_correct_workspace_and_shows_daily_finance_tota
     page = modules.ActivityPage("عملکرد روزانه", progress_only=True)
 
     assert page.table.item(0, 0).data(modules.Qt.UserRole) == activity_id
-    assert page.table.item(0, 15).text() == "1405/07/11"
-    assert page.table.item(0, 16).text() == "700"
-    assert page.table.item(0, 17).text() == "960"
+    assert page.table.item(0, 17).text() == "1405/07/11"
+    assert page.table.item(0, 18).text() == "700"
+    assert page.table.item(0, 19).text() == "960"
 
     page.table.cellClicked.emit(0, 0)
     assert opened == {"activity_id": activity_id, "project_id": 1}
@@ -583,3 +583,45 @@ def test_activity_workspace_allows_editing_and_deleting_excel_history(monkeypatc
     assert "درآمد کل بازه انتخاب‌شده: 0" in dialog.tab_specs["درآمد"]["summary"].text()
     dialog.close()
     assert app is not None
+
+def test_activity_page_exposes_overdue_forecast_status_and_filter(monkeypatch, tmp_path):
+    app = QApplication.instance() or QApplication([])
+    db_path = tmp_path / "activity-forecast-status.db"
+    conn = db_connect(db_path)
+    conn.execute("INSERT INTO project(id,name) VALUES(1,'Forecast status test')")
+    activity_id = conn.execute(
+        """
+        INSERT INTO activity(
+            project_id,row_no,position,zone,title,unit,quantity,remaining_qty,
+            daily_target,start_date,finish_date,duration_days,source
+        ) VALUES(1,1,'تونل ۴','خط شرقی','فعالیت عقب‌افتاده','متر',10,10,2,
+                 '2026-10-01','2026-10-05',5,'MANUAL')
+        """
+    ).lastrowid
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(modules, "connect", lambda: db_connect(db_path))
+    page = modules.ActivityPage("پیشرفت فیزیکی", progress_only=True)
+
+    headers = [
+        page.table.horizontalHeaderItem(i).text()
+        for i in range(page.table.columnCount())
+    ]
+    status_col = headers.index("وضعیت پیش‌بینی")
+    overdue_col = headers.index("روزهای سررسید گذشته")
+    assert page.table.item(0, status_col).text() == "شروع‌نشده و عقب‌افتاده"
+    assert int(page.table.item(0, overdue_col).text().split()[0]) > 0
+
+    page.status_filter.setCurrentIndex(
+        page.status_filter.findData("overdue")
+    )
+    assert page.table.rowCount() == 1
+    page.status_filter.setCurrentIndex(
+        page.status_filter.findData("blocked")
+    )
+    assert page.table.rowCount() == 0
+
+    page.close()
+    assert app is not None
+
