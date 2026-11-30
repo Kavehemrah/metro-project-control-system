@@ -126,7 +126,14 @@ class MiniChart(QWidget):
 class Dashboard(QWidget):
     def __init__(self, project_id=None):
         super().__init__()
-        self.project_id = get_active_project_id() if project_id is None else int(project_id)
+        if project_id is None:
+            conn = connect()
+            try:
+                self.project_id = get_active_project_id(conn)
+            finally:
+                conn.close()
+        else:
+            self.project_id = int(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         page_layout = QVBoxLayout(self)
         page_layout.setContentsMargins(0, 0, 0, 0)
