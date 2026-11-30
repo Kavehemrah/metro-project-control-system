@@ -87,3 +87,56 @@ def test_delay_event_impact_dialog_displays_net_project_effect():
     assert dialog.table.item(0, 3).text() == "3"
     dialog.close()
     app.processEvents()
+
+
+def test_delay_event_concurrency_dialog_displays_overlap_windows_and_pair_results():
+    app = QApplication.instance() or QApplication([])
+    from datetime import date
+
+    report = {
+        "as_of": date(2099, 1, 10),
+        "event_count": 2,
+        "overlap_pair_count": 1,
+        "overlap_window_count": 1,
+        "excluded_rejected_count": 0,
+        "unresolved_events": [],
+        "qualification": "گزارش غربالگری است و مسئولیت قراردادی را تعیین نمی‌کند.",
+        "overlap_windows": [
+            {
+                "start_date": date(2099, 1, 4),
+                "end_date": date(2099, 1, 5),
+                "calendar_days": 2,
+                "events": [
+                    {"id": 1, "title": "عدم تحویل جبهه", "activity_title": "ریل‌گذاری"},
+                    {"id": 2, "title": "محدودیت دسترسی", "activity_title": "تنظیم خط"},
+                ],
+            }
+        ],
+        "pairs": [
+            {
+                "event_a_id": 1,
+                "event_a_title": "عدم تحویل جبهه",
+                "event_a_activity": "ریل‌گذاری",
+                "event_b_id": 2,
+                "event_b_title": "محدودیت دسترسی",
+                "event_b_activity": "تنظیم خط",
+                "overlap_start": date(2099, 1, 4),
+                "overlap_end": date(2099, 1, 5),
+                "overlap_calendar_days": 2,
+                "event_a_tia_days": 2,
+                "event_b_tia_days": 2,
+                "classification": "POTENTIAL_CONCURRENT_SCHEDULE_IMPACT",
+                "note": "نیازمند تحلیل ترکیبی زمان‌مند است.",
+            }
+        ],
+    }
+
+    dialog = modules.DelayEventConcurrencyDialog(report)
+    assert dialog.window_table.rowCount() == 1
+    assert dialog.window_table.item(0, 2).text() == "2"
+    assert "ریل‌گذاری" in dialog.window_table.item(0, 3).text()
+    assert dialog.pair_table.rowCount() == 1
+    assert dialog.pair_table.item(0, 4).text() == "2 / 2"
+    assert dialog.pair_table.item(0, 5).text() == "اثر بالقوه هم‌زمان بر پایان پروژه"
+    dialog.close()
+    app.processEvents()
