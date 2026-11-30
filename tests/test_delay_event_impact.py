@@ -22,7 +22,7 @@ def _activity(conn, row_no, title, start, finish):
     ).lastrowid
 
 
-def _event(conn, activity_id, baseline_id, start_date, assessed_days):
+def _event(conn, activity_id, baseline_id, start_date, assessed_days, impact_mode="DURATION_EXTENSION"):
     return create_delay_event(
         conn,
         1,
@@ -33,6 +33,7 @@ def _event(conn, activity_id, baseline_id, start_date, assessed_days):
             "responsible_party": "نامشخص",
             "affected_activity_id": activity_id,
             "impact_baseline_id": baseline_id,
+            "impact_mode": impact_mode,
             "start_date": start_date,
             "end_date": start_date,
             "notice_date": None,
@@ -134,3 +135,30 @@ def test_tia_requires_assessed_impact_not_only_claimed_days(tmp_path):
         raise AssertionError("TIA must require an assessed event impact")
     finally:
         conn.close()
+
+
+def test_tia_can_model_delay_to_activity_start(tmp_path):
+    conn = connect(tmp_path / "tia-start-delay.db")
+    _project(conn)
+    first = _activity(conn, 1, "تحویل جبهه", "2099-01-01", "2099-01-03")
+    second = _activity(conn, 2, "اجرای روسازی", "2099-01-04", "2099-01-05")
+    conn.execute(
+        """
+        INSERT INTO activity_dependency(
+            project_id,activity_id,predecessor_activity_id,relation_type,lag_days
+        ) VALUES(1,?,?, 'finish_to_start',0)
+        """,
+        (second, first),
+    )
+    conn.commit()
+    baseline_id = create_schedule_baseline(conn, 1, "Pre-event update")
+    event_id = _event(
+        conn, first, baseline_id, "2099-01-02", 2, impact_mode="START_DELAY"
+    )
+
+    report = analyze_delay_event_impact(conn, event_id)
+    conn.close()
+
+    assert report["impact_mode"] == "START_DELAY"
+    assert report["net_project_impact_scheduled_days"] == 2
+    assert report["impacted_project_finish"] == date(2099, 1, 7)
