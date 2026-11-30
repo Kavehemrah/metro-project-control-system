@@ -566,6 +566,40 @@ def connect(db_path: str | Path | None = None):
     return conn
 
 
+
+def get_active_project_id(conn=None) -> int:
+    """
+    Return the only project configured in this single-project application.
+
+    When no connection is supplied, this function opens and closes its own
+    database connection. Multiple projects are rejected rather than silently
+    selecting an arbitrary project.
+    """
+    owns_connection = conn is None
+    if conn is None:
+        conn = connect()
+
+    try:
+        projects = conn.execute(
+            "SELECT id FROM project ORDER BY id"
+        ).fetchall()
+        if not projects:
+            raise RuntimeError(
+                "پروژه‌ای در دیتابیس تعریف نشده است؛ ابتدا داده پایه پروژه را وارد کنید."
+            )
+        if len(projects) != 1:
+            raise RuntimeError(
+                "این نسخه فقط از یک پروژه پشتیبانی می‌کند؛ "
+                f"تعداد پروژه‌های موجود در دیتابیس: {len(projects)}"
+            )
+
+        project_id = projects[0]["id"] if isinstance(projects[0], sqlite3.Row) else projects[0][0]
+        return int(project_id)
+    finally:
+        if owns_connection:
+            conn.close()
+
+
 def seed():
     conn = connect()
     if conn.execute("SELECT COUNT(*) FROM project").fetchone()[0]:
