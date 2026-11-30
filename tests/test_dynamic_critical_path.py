@@ -245,7 +245,7 @@ def test_fs_after_actual_completion_on_holiday_uses_next_project_day(tmp_path):
         duration=10, quantity=10,
     )
     successor = _activity(
-        conn, "Successor", "2026-10-16", "2026-10-18",
+        conn, "Successor", "2026-10-17", "2026-10-19",
         duration=3, quantity=10,
     )
     conn.execute(
@@ -279,3 +279,19 @@ def test_partial_imported_actual_without_dated_history_is_uncertain(tmp_path):
     assert item["uncertainty_reason"] == "IMPORTED_ACTUAL_WITHOUT_DATED_HISTORY"
     assert item["earliest_start"] is None
     assert result["project_finish"] is None
+
+
+
+def test_dynamic_path_applies_positive_fs_lag(tmp_path):
+    conn = connect(tmp_path / "fs-lag.db")
+    _project(conn)
+    predecessor = _activity(conn, "Predecessor", duration=3)
+    successor = _activity(conn, "Successor", duration=2)
+    _dependency(conn, successor, predecessor, "FS", lag=1)
+
+    result = calculate_dynamic_critical_path(conn, as_of=date(2026, 10, 15))
+    by_id = {item["id"]: item for item in result["activities"]}
+    conn.close()
+
+    assert by_id[successor]["earliest_start"] == date(2026, 10, 20)
+    assert by_id[successor]["earliest_finish"] == date(2026, 10, 21)
