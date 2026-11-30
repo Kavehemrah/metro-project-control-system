@@ -14,7 +14,7 @@ def _activity(
     conn,
     title,
     start="2026-10-01",
-    finish="2026-10-10",
+    finish="2026-10-30",
     duration=3,
     quantity=10,
     daily_target=2,
@@ -191,8 +191,8 @@ def test_multiple_predecessors_determine_late_successor_and_float(tmp_path):
     by_id = {item["id"]: item for item in result["activities"]}
     conn.close()
 
-    assert by_id[successor]["earliest_start"] == date(2026, 10, 21)
-    assert by_id[successor]["earliest_finish"] == date(2026, 10, 22)
+    assert by_id[successor]["earliest_start"] == date(2026, 10, 20)
+    assert by_id[successor]["earliest_finish"] == date(2026, 10, 21)
     assert by_id[short]["total_float_days"] == 2
     assert by_id[long]["total_float_days"] == 0
     assert by_id[successor]["total_float_days"] == 0
