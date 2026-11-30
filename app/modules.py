@@ -1013,6 +1013,8 @@ class ActivityPage(RecordPage):
             ("remaining_qty", "مانده واقعی", lambda v, _r: f"{v or 0:,.2f}"),
             ("progress", "پیشرفت", lambda v, _r: f"{(v or 0) * 100:.1f}%"),
             ("forecast_finish", "پایان پیش‌بینی", None),
+            ("forecast_status", "وضعیت پیش‌بینی", None),
+            ("overdue_days", "روزهای سررسید گذشته", lambda v, _r: f"{v or 0} روز"),
             ("delay_days", "تأخیر", lambda v, _r: f"{v or 0} روز"),
             ("latest_actual_date", "آخرین تاریخ عملکرد", None),
             ("actual_cost_total", "هزینه واقعی تجمعی", lambda v, _r: f"{v or 0:,.0f}"),
@@ -1096,6 +1098,9 @@ class ActivityPage(RecordPage):
         self.status_filter = QComboBox()
         self.status_filter.addItem("همه وضعیت‌ها", "all")
         self.status_filter.addItem("دارای تأخیر", "delayed")
+        self.status_filter.addItem("شروع‌نشده و عقب‌افتاده", "overdue")
+        self.status_filter.addItem("مسدود به علت پیش‌نیاز", "blocked")
+        self.status_filter.addItem("زمان‌بندی مجددشده", "rescheduled")
         self.status_filter.addItem("در حال اجرا", "active")
         self.status_filter.addItem("تکمیل‌شده", "complete")
         self.status_filter.addItem("شروع‌نشده", "not_started")
@@ -1752,11 +1757,14 @@ class ActivityPage(RecordPage):
     def refresh(self, recalculate_schedule=True):
         conn = connect()
         try:
-            schedule = None
-            if recalculate_schedule:
-                schedule = calculate_schedule(conn, self.project_id, persist=True)
-                if not schedule["cycle"]:
-                    conn.commit()
+            schedule = calculate_schedule(
+                conn, self.project_id, persist=recalculate_schedule
+            )
+            if recalculate_schedule and not schedule["cycle"]:
+                conn.commit()
+            forecast_by_id = {
+                int(item["id"]): item for item in schedule.get("activities", [])
+            } if not schedule.get("cycle") else {}
             base_records = conn.execute(
                 self.query,
                 (self.project_id, *self.query_params),
@@ -1780,10 +1788,13 @@ class ActivityPage(RecordPage):
                     )
                     and (
                         selected_status == "all"
-                        or (selected_status == "delayed" and int(row["delay_days"] or 0) > 0)
-                        or (selected_status == "complete" and float(row["progress"] or 0) >= 1)
-                        or (selected_status == "not_started" and float(row["progress"] or 0) <= 0)
-                        or (selected_status == "active" and 0 < float(row["progress"] or 0) < 1)
+                        or (selected_status == "delayed" and int(forecast_by_id.get(int(row["id"]), {}).get("delay_days", row["delay_days"] or 0)) > 0)
+                        or (selected_status == "overdue" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "NOT_STARTED_OVERDUE")
+                        or (selected_status == "blocked" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "BLOCKED_BY_UNKNOWN_PREDECESSOR")
+                        or (selected_status == "rescheduled" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "RESCHEDULED")
+                        or (selected_status == "complete" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "COMPLETED")
+                        or (selected_status == "not_started" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") in ("NOT_STARTED", "RESCHEDULED"))
+                        or (selected_status == "active" and forecast_by_id.get(int(row["id"]), {}).get("forecast_status") == "IN_PROGRESS")
                     )
                 ]
                 sort_key = self.sort_filter.currentData() if hasattr(self, "sort_filter") else "row"
@@ -1804,7 +1815,15 @@ class ActivityPage(RecordPage):
                     self.schedule_notice.setText("خطا: وابستگی فعالیت‌ها چرخه دارد؛ تاریخ‌های پیش‌بینی به‌روزرسانی نشدند. فعالیت‌ها: " + "، ".join(schedule.get("cycle_titles", [])))
                 else:
                     delayed = sum(1 for item in schedule["activities"] if item["delay_days"] > 0)
-                    self.schedule_notice.setText(f"موتور زمان‌بندی: {schedule['updated']} فعالیت بررسی شد؛ {delayed} فعالیت دارای تأخیر پیش‌بینی‌شده است. محاسبات بر مبنای روزهای برنامه‌ای هستند؛ تعطیلات ثبت‌شده از زمان‌بندی کنار گذاشته می‌شوند.")
+                    overdue = sum(1 for item in schedule["activities"] if item["forecast_status"] == "NOT_STARTED_OVERDUE")
+                    blocked = sum(1 for item in schedule["activities"] if item["forecast_status"] == "BLOCKED_BY_UNKNOWN_PREDECESSOR")
+                    rescheduled = sum(1 for item in schedule["activities"] if item["forecast_status"] == "RESCHEDULED")
+                    self.schedule_notice.setText(
+                        f"موتور زمان‌بندی: {schedule['updated']} فعالیت بررسی شد؛ "
+                        f"{delayed} دارای تأخیر، {overdue} شروع‌نشده و عقب‌افتاده، "
+                        f"{blocked} مسدود به علت پیش‌نیاز نامشخص و {rescheduled} زمان‌بندی مجددشده. "
+                        "محاسبات بر مبنای روزهای برنامه‌ای هستند؛ تعطیلات ثبت‌شده از زمان‌بندی کنار گذاشته می‌شوند."
+                    )
 
             self.table.setRowCount(len(self.records))
             for row_index, record in enumerate(self.records):
@@ -1843,6 +1862,15 @@ class ActivityPage(RecordPage):
                 activity_quantity = max(0.0, float(record["quantity"] or 0))
                 unit_rate = float(revenue_budget or 0) / activity_quantity if activity_quantity else 0.0
                 calculated_revenue_total = float(daily_actual_total or 0) * unit_rate
+                forecast = forecast_by_id.get(int(record["id"]), {})
+                status_labels = {
+                    "COMPLETED": "تکمیل‌شده",
+                    "IN_PROGRESS": "در حال اجرا",
+                    "NOT_STARTED": "شروع‌نشده",
+                    "NOT_STARTED_OVERDUE": "شروع‌نشده و عقب‌افتاده",
+                    "BLOCKED_BY_UNKNOWN_PREDECESSOR": "مسدود؛ پایان پیش‌نیاز نامشخص",
+                    "RESCHEDULED": "زمان‌بندی مجددشده",
+                }
                 display_values = [
                     record["row_no"],
                     record["position"],
@@ -1858,7 +1886,9 @@ class ActivityPage(RecordPage):
                     f"{control['remaining_qty']:,.2f}",
                     f"{control['physical_progress_pct']:.1f}%",
                     format_date(record["forecast_finish"]),
-                    f"{record['delay_days'] or 0} روز",
+                    status_labels.get(forecast.get("forecast_status"), "نامشخص"),
+                    f"{forecast.get('overdue_days', 0)} روز",
+                    f"{forecast.get('delay_days', record['delay_days'] or 0)} روز",
                     latest_actual_display or "—",
                     f"{float(actual_cost_total or 0):,.0f}",
                     f"{calculated_revenue_total:,.0f}",
