@@ -97,3 +97,37 @@ def test_delay_event_rejects_end_date_before_start_date(tmp_path):
         raise AssertionError("Invalid event date range must be rejected")
     finally:
         conn.close()
+
+
+def test_delay_event_update_persists_pre_event_baseline_and_impact_mode(tmp_path):
+    from app.services.schedule_baseline import create_schedule_baseline
+
+    conn = connect(tmp_path / "delay-event-baseline-update.db")
+    conn.execute("INSERT INTO project(id,name) VALUES(1,'Project with baseline')")
+    activity_id = conn.execute(
+        """
+        INSERT INTO activity(project_id,row_no,title,start_date,finish_date,duration_days)
+        VALUES(1,1,'Track work','2099-01-01','2099-01-05',5)
+        """
+    ).lastrowid
+    conn.commit()
+    baseline_id = create_schedule_baseline(conn, 1, "Pre-event update")
+    values = _values(activity_id)
+    values["start_date"] = "2099-01-02"
+    values["end_date"] = "2099-01-03"
+    event_id = create_delay_event(conn, 1, values)
+
+    revised = _values(activity_id)
+    revised["start_date"] = "2099-01-02"
+    revised["end_date"] = "2099-01-03"
+    revised["impact_baseline_id"] = baseline_id
+    revised["impact_mode"] = "START_DELAY"
+    update_delay_event(conn, 1, event_id, revised)
+    record = conn.execute(
+        "SELECT impact_baseline_id, impact_mode FROM delay_event WHERE id=?",
+        (event_id,),
+    ).fetchone()
+    conn.close()
+
+    assert record["impact_baseline_id"] == baseline_id
+    assert record["impact_mode"] == "START_DELAY"
