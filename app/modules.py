@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -38,6 +39,15 @@ from .services.dates import format_date, normalize_date
 from .services.forecast import calculate_schedule, forecast_finance
 from .services.dynamic_critical_path import calculate_dynamic_critical_path
 from .services.delay_analysis import analyze_project_delay
+from .services.delay_events import (
+    CAUSE_CATEGORIES,
+    EVENT_STATUSES,
+    RESPONSIBLE_PARTIES,
+    create_delay_event,
+    list_delay_event_history,
+    list_delay_events,
+    update_delay_event,
+)
 from .services.schedule_analysis import analyze_critical_path
 from .services.schedule_baseline import (
     compare_schedule_to_baseline,
@@ -392,6 +402,189 @@ class ProjectDelayAnalysisDialog(QDialog):
 
 
 
+class DelayEventRegisterDialog(QDialog):
+    def __init__(self, project_id=1, parent=None):
+        super().__init__(parent)
+        self.project_id = project_id
+        self.setWindowTitle("دفتر ثبت رویدادهای تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1450, 720)
+        root = QVBoxLayout(self)
+        note = QLabel(
+            "این دفتر برای ثبت وقایع، مکاتبات و شواهد زمانی است. عامل منتسب و روزهای اثر، "
+            "اظهار یا ارزیابی ثبت‌شده‌اند و به‌تنهایی حکم مسئولیت قراردادی یا تمدید مدت نیستند. "
+            "هر ویرایش در سابقه تغییرات نگهداری می‌شود؛ حذف فیزیکی رویداد در نظر گرفته نشده است."
+        )
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        actions = QHBoxLayout()
+        self.add_button = QPushButton("ثبت رویداد جدید")
+        self.edit_button = QPushButton("ویرایش رویداد")
+        self.history_button = QPushButton("سابقه تغییرات")
+        self.refresh_button = QPushButton("بروزرسانی")
+        for button in (self.add_button, self.edit_button, self.history_button, self.refresh_button):
+            actions.addWidget(button)
+        actions.addStretch()
+        root.addLayout(actions)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            ["شناسه", "عنوان رویداد", "فعالیت مرتبط", "دسته علت", "عامل منتسب", "شروع", "پایان", "ادعای اثر (روز)", "ارزیابی (روز)", "تمدید مصوب (روز)", "وضعیت", "آخرین ویرایش"],
+        )
+        root.addWidget(self.table, 1)
+        self.add_button.clicked.connect(self.add_event)
+        self.edit_button.clicked.connect(self.edit_event)
+        self.history_button.clicked.connect(self.show_history)
+        self.refresh_button.clicked.connect(self.refresh)
+        self.table.cellDoubleClicked.connect(lambda _row, _column: self.edit_event())
+        self.refresh()
+
+    def _fields(self):
+        conn = connect()
+        try:
+            activities = conn.execute(
+                "SELECT id, row_no, title, position, zone FROM activity WHERE project_id=? ORDER BY row_no, id",
+                (self.project_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        choices = [
+            (int(row["id"]), f"{row['row_no'] or row['id']} | {row['title'] or 'بدون شرح'} | {row['position'] or ''} {row['zone'] or ''}".strip())
+            for row in activities
+        ]
+        return [
+            ("title", "عنوان رویداد *", "text", {}),
+            ("cause_category", "دسته علت *", "choice", {"choices": list(CAUSE_CATEGORIES)}),
+            ("description", "شرح واقعه و توالی رخدادها", "multiline", {"section": "شرح و ارتباط"}),
+            ("affected_activity_id", "فعالیت مرتبط", "activity", {"choices": choices, "section": "شرح و ارتباط"}),
+            ("responsible_party", "عامل منتسب / مورد بررسی", "choice", {"choices": list(RESPONSIBLE_PARTIES), "default": "نامشخص", "section": "انتساب و زمان"}),
+            ("start_date", "تاریخ شروع", "date", {"section": "انتساب و زمان"}),
+            ("end_date", "تاریخ پایان", "date", {"section": "انتساب و زمان"}),
+            ("claimed_impact_days", "اثر زمانی ادعاشده (روز)", "number", {"minimum": 0, "maximum": 36500, "decimals": 1, "default": 0, "section": "انتساب و زمان"}),
+            ("notice_date", "تاریخ نامه / اخطار", "date", {"section": "مستندات"}),
+            ("notice_reference", "شماره نامه / مرجع مکاتبه", "text", {"section": "مستندات"}),
+            ("evidence_reference", "مرجع مستندات و فایل‌ها", "text", {"section": "مستندات", "hint": "شماره گزارش روزانه، صورتجلسه، نامه، عکس یا مسیر فایل را ثبت کنید."}),
+            ("assessed_impact_days", "اثر زمانی ارزیابی‌شده (روز)", "optional_number", {"section": "ارزیابی و وضعیت"}),
+            ("approved_eot_days", "تمدید مدت مصوب مرتبط (روز)", "optional_number", {"section": "ارزیابی و وضعیت"}),
+            ("status", "وضعیت بررسی", "choice", {"choices": list(EVENT_STATUSES), "default": "باز", "section": "ارزیابی و وضعیت"}),
+            ("assessment_notes", "ملاحظات ارزیابی و نتیجه بررسی", "multiline", {"section": "ارزیابی و وضعیت"}),
+        ]
+
+    def refresh(self):
+        conn = connect()
+        try:
+            self.records = list_delay_events(conn, self.project_id)
+        finally:
+            conn.close()
+        self.table.setRowCount(len(self.records))
+        for row_index, record in enumerate(self.records):
+            values = [
+                record["id"], record["title"], record["activity_title"] or "—",
+                record["cause_category"], record["responsible_party"],
+                format_date(record["start_date"]) if record["start_date"] else "—",
+                format_date(record["end_date"]) if record["end_date"] else "—",
+                f"{record['claimed_impact_days']:g}",
+                "—" if record["assessed_impact_days"] is None else f"{record['assessed_impact_days']:g}",
+                "—" if record["approved_eot_days"] is None else f"{record['approved_eot_days']:g}",
+                record["status"], record["updated_at"],
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if column == 0:
+                    item.setData(Qt.UserRole, int(record["id"]))
+                self.table.setItem(row_index, column, item)
+        self.table.resizeColumnsToContents()
+
+    def _selected_event(self):
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.records):
+            QMessageBox.information(self, "انتخاب رویداد", "ابتدا یک رویداد را انتخاب کنید.")
+            return None
+        return self.records[row]
+
+    def _values(self, title, initial=None):
+        dialog = RecordDialog(title, self._fields(), initial, self)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        try:
+            values = dialog.values()
+        except ValueError as error:
+            QMessageBox.warning(self, "ورودی نامعتبر", str(error))
+            return None
+        if not values.get("title"):
+            QMessageBox.warning(self, "ورودی ناقص", "عنوان رویداد الزامی است.")
+            return None
+        return values
+
+    def add_event(self):
+        values = self._values("ثبت رویداد تأخیر")
+        if values is None:
+            return
+        conn = connect()
+        try:
+            create_delay_event(conn, self.project_id, values)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "ثبت رویداد", str(error))
+            return
+        finally:
+            conn.close()
+        self.refresh()
+
+    def edit_event(self):
+        record = self._selected_event()
+        if record is None:
+            return
+        initial = dict(record)
+        values = self._values("ویرایش رویداد تأخیر", initial)
+        if values is None:
+            return
+        conn = connect()
+        try:
+            update_delay_event(conn, self.project_id, record["id"], values)
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "ویرایش رویداد", str(error))
+            return
+        finally:
+            conn.close()
+        self.refresh()
+
+    def show_history(self):
+        record = self._selected_event()
+        if record is None:
+            return
+        conn = connect()
+        try:
+            history = list_delay_event_history(conn, self.project_id, record["id"])
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "سابقه تغییرات", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"سابقه تغییرات رویداد {record['id']}")
+        dialog.setLayoutDirection(Qt.RightToLeft)
+        dialog.resize(950, 420)
+        layout = QVBoxLayout(dialog)
+        table = QTableWidget()
+        _configure_table(table, ["زمان ثبت", "نوع تغییر", "عنوان ثبت‌شده", "عامل منتسب", "وضعیت", "اثر ادعاشده (روز)"])
+        table.setRowCount(len(history))
+        import json
+        for index, entry in enumerate(history):
+            snapshot = json.loads(entry["snapshot_json"])
+            values = [entry["changed_at"], "ایجاد" if entry["action"] == "CREATED" else "ویرایش", snapshot.get("title"), snapshot.get("responsible_party"), snapshot.get("status"), snapshot.get("claimed_impact_days")]
+            for column, value in enumerate(values):
+                table.setItem(index, column, QTableWidgetItem(str(value if value is not None else "—")))
+        layout.addWidget(table)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+
 class RecordDialog(QDialog):
     def __init__(self, title, fields, initial=None, parent=None):
         super().__init__(parent)
@@ -408,6 +601,12 @@ class RecordDialog(QDialog):
             value = initial.get(key, options.get("default"))
             if kind == "text":
                 widget = QLineEdit("" if value is None else str(value))
+            elif kind == "multiline":
+                widget = QTextEdit("" if value is None else str(value))
+                widget.setMinimumHeight(78)
+            elif kind == "optional_number":
+                widget = QLineEdit("" if value is None else str(value))
+                widget.setPlaceholderText("خالی بماند اگر هنوز ارزیابی نشده است")
             elif kind == "date":
                 widget = QLineEdit(format_date(value) if value else "")
                 widget.setPlaceholderText("مثلاً 1405/07/17")
@@ -469,6 +668,14 @@ class RecordDialog(QDialog):
         for key, (widget, kind, _) in self.inputs.items():
             if kind == "text":
                 result[key] = widget.text().strip()
+            elif kind == "multiline":
+                result[key] = widget.toPlainText().strip()
+            elif kind == "optional_number":
+                raw = widget.text().strip()
+                try:
+                    result[key] = float(raw) if raw else None
+                except ValueError as error:
+                    raise ValueError(f"مقدار عددی فیلد «{key}» معتبر نیست.") from error
             elif kind == "date":
                 result[key] = widget.text().strip() or None
             elif kind == "choice":
@@ -564,7 +771,11 @@ class RecordPage(QWidget):
         dialog = RecordDialog(title, self.fields, initial, self)
         if dialog.exec() != QDialog.Accepted:
             return None
-        values = dialog.values()
+        try:
+            values = dialog.values()
+        except ValueError as error:
+            QMessageBox.warning(self, "ورودی نامعتبر", str(error))
+            return None
         for key, label, kind, _options in self.fields:
             if kind == "text" and not values[key]:
                 QMessageBox.warning(self, "ورودی ناقص", f"فیلد «{label}» الزامی است.")
@@ -1378,6 +1589,9 @@ class ActivityPage(RecordPage):
         self.delay_analysis_button = QPushButton("تحلیل تأخیر پروژه")
         self.delay_analysis_button.clicked.connect(self.show_delay_analysis)
         self.layout().itemAt(2).layout().addWidget(self.delay_analysis_button)
+        self.delay_events_button = QPushButton("دفتر رویدادهای تأخیر")
+        self.delay_events_button.clicked.connect(self.show_delay_events)
+        self.layout().itemAt(2).layout().addWidget(self.delay_events_button)
         self.daily_plan_button = QPushButton("مدیریت برنامه روزانه")
         self.daily_plan_button.clicked.connect(self.manage_daily_plan)
         self.layout().itemAt(2).layout().addWidget(self.daily_plan_button)
@@ -1547,6 +1761,10 @@ class ActivityPage(RecordPage):
             )
             return
         dialog = ProjectDelayAnalysisDialog(report, self)
+        dialog.exec()
+
+    def show_delay_events(self):
+        dialog = DelayEventRegisterDialog(self.project_id, self)
         dialog.exec()
 
     def show_baseline_critical_path(self):
