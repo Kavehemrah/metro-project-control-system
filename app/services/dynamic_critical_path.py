@@ -440,8 +440,12 @@ def calculate_dynamic_critical_path(
             continue
         successor_late_finish = latest_finish[successor_id]
         successor_late_start = (
-            successor_late_finish - successor["duration"] + 1
-            if successor["duration"] > 0 else successor_late_finish
+            to_index(successor["actual_start"])
+            if successor["state"] == "in_progress"
+            else (
+                successor_late_finish - successor["duration"] + 1
+                if successor["duration"] > 0 else successor_late_finish
+            )
         )
         for edge in incoming[successor_id]:
             predecessor_id = edge["predecessor"]
