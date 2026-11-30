@@ -683,9 +683,9 @@ def test_dynamic_critical_path_dialog_filters_and_displays_uncertain_activities(
     dialog = modules.DynamicCriticalPathDialog(result)
 
     assert dialog.table.rowCount() == 2
-    assert dialog.table.columnCount() == 11
-    assert "پایان پروژه نامشخص" in dialog.table.item(0, 9).text() or (
-        "پایان پروژه نامشخص" in dialog.table.item(1, 9).text()
+    assert dialog.table.columnCount() == 12
+    assert "پایان پروژه نامشخص" in dialog.table.item(0, 10).text() or (
+        "پایان پروژه نامشخص" in dialog.table.item(1, 10).text()
     )
 
     dialog.status_filter.setCurrentIndex(
