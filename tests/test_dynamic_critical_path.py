@@ -198,6 +198,7 @@ def test_multiple_predecessors_determine_late_successor_and_float(tmp_path):
     assert by_id[short]["total_float_days"] == 2
     assert by_id[long]["total_float_days"] == 0
     assert by_id[successor]["total_float_days"] == 0
+    assert result["project_duration_days"] == 6
     assert by_id[long]["critical"] is True
     assert by_id[successor]["critical"] is True
 
