@@ -68,7 +68,13 @@ from .ui import BLUE, MUTED, TEXT
 
 def _resolve_project_id(project_id=None):
     """Use the one project context shared by the application."""
-    return get_active_project_id() if project_id is None else int(project_id)
+    if project_id is not None:
+        return int(project_id)
+    conn = connect()
+    try:
+        return get_active_project_id(conn)
+    finally:
+        conn.close()
 
 from .services.database_safety import (
     create_database_backup,
