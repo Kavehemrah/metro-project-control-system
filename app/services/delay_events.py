@@ -6,6 +6,7 @@ converts a selected responsible party or claimed impact into a legal finding.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import date
 
@@ -98,8 +99,8 @@ def _validated_values(values):
             data[key] = None if key != "claimed_impact_days" else 0.0
         else:
             data[key] = float(value)
-            if data[key] < 0:
-                raise ValueError("تعداد روزها نمی‌تواند منفی باشد.")
+            if not math.isfinite(data[key]) or data[key] < 0:
+                raise ValueError("تعداد روزها باید یک عدد محدود و غیرمنفی باشد.")
 
     activity_id = data.get("affected_activity_id")
     data["affected_activity_id"] = int(activity_id) if activity_id not in (None, "") else None
