@@ -322,6 +322,42 @@ CREATE TABLE IF NOT EXISTS schedule_baseline_holiday (
     UNIQUE(baseline_id, holiday_date)
 );
 
+CREATE TABLE IF NOT EXISTS delay_event (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    cause_category TEXT NOT NULL,
+    responsible_party TEXT NOT NULL DEFAULT 'نامشخص',
+    affected_activity_id INTEGER,
+    start_date TEXT,
+    end_date TEXT,
+    notice_date TEXT,
+    notice_reference TEXT,
+    evidence_reference TEXT,
+    claimed_impact_days REAL NOT NULL DEFAULT 0,
+    assessed_impact_days REAL,
+    approved_eot_days REAL,
+    status TEXT NOT NULL DEFAULT 'باز',
+    assessment_notes TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES project(id) ON DELETE CASCADE,
+    FOREIGN KEY(affected_activity_id) REFERENCES activity(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_delay_event_project
+ON delay_event(project_id, start_date, id);
+
+CREATE TABLE IF NOT EXISTS delay_event_history (
+    id INTEGER PRIMARY KEY,
+    event_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(event_id) REFERENCES delay_event(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS discrepancy (
     id INTEGER PRIMARY KEY,
     project_id INTEGER NOT NULL,
