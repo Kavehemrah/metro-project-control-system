@@ -338,6 +338,7 @@ CREATE TABLE IF NOT EXISTS delay_event (
     claimed_impact_days REAL NOT NULL DEFAULT 0,
     assessed_impact_days REAL,
     approved_eot_days REAL,
+    impact_baseline_id INTEGER,
     status TEXT NOT NULL DEFAULT 'باز',
     assessment_notes TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -416,6 +417,16 @@ def _add_missing_columns(conn):
                 conn.execute(
                     "UPDATE activity SET source='EXCEL' WHERE row_no IS NOT NULL"
                 )
+
+    delay_event_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(delay_event)").fetchall()
+    }
+    if "impact_baseline_id" not in delay_event_columns:
+        conn.execute(
+            "ALTER TABLE delay_event ADD COLUMN impact_baseline_id INTEGER "
+            "REFERENCES schedule_baseline(id) ON DELETE SET NULL"
+        )
 
     finance_columns = {
         row["name"]
