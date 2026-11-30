@@ -11,7 +11,7 @@ import math
 import sqlite3
 
 from app.services.schedule_analysis import analyze_critical_path
-from app.services.work_calendar import day_index, parse_date
+from app.services.work_calendar import day_index, parse_date, shift_days
 
 
 def analyze_delay_event_impact(conn: sqlite3.Connection, event_id: int) -> dict:
@@ -118,11 +118,20 @@ def analyze_delay_event_impact(conn: sqlite3.Connection, event_id: int) -> dict:
         }
         for row in snapshots
     ]
+    impact_mode = str(event.get("impact_mode") or "DURATION_EXTENSION")
+    if impact_mode not in {"DURATION_EXTENSION", "START_DELAY"}:
+        raise ValueError("مکانیزم اثر زمانی این رویداد پشتیبانی نمی‌شود.")
+
     impacted_activities = []
     for row in activities:
         item = dict(row)
         if int(item["id"]) == target_id:
-            item["duration_days"] += applied_days
+            if impact_mode == "DURATION_EXTENSION":
+                item["duration_days"] += applied_days
+            else:
+                item["start_date"] = shift_days(
+                    item["start_date"], applied_days, holidays
+                ).isoformat()
         impacted_activities.append(item)
 
     unimpacted = analyze_critical_path(
@@ -200,10 +209,17 @@ def analyze_delay_event_impact(conn: sqlite3.Connection, event_id: int) -> dict:
         "newly_critical_activity_ids": newly_critical,
         "no_longer_critical_activity_ids": no_longer_critical,
         "activity_impacts": activity_impacts,
-        "method": "SINGLE_ACTIVITY_DURATION_EXTENSION",
+        "impact_mode": impact_mode,
+        "impact_mode_label": (
+            "تعویق شروع فعالیت"
+            if impact_mode == "START_DELAY"
+            else "افزایش مدت فعالیت"
+        ),
+        "method": "SINGLE_ACTIVITY_IMPACT",
         "qualification": (
             "تحلیل سناریویی TIA بر مبنای یک خط مبنای به‌روزرسانی‌شده پیش از رویداد است. "
-            "مدت ارزیابی‌شده به‌صورت افزایش مدت فعالیت مرتبط وارد شبکه شده است. "
+            f"اثر ارزیابی‌شده با روش «{'تعویق شروع فعالیت' if impact_mode == 'START_DELAY' else 'افزایش مدت فعالیت'}» "
+            "روی فعالیت مرتبط اعمال شده است. "
             "برای رویدادهای دارای چند فعالیت، روابط پیچیده یا اثرات هم‌زمان، باید فرگنت مستقل "
             "و تحلیل هم‌زمانی تأخیرها تهیه شود. این محاسبه به‌تنهایی مسئولیت قراردادی یا "
             "استحقاق تمدید مدت را اثبات نمی‌کند."
