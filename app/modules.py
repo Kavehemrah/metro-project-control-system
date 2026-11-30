@@ -41,6 +41,7 @@ from .services.dynamic_critical_path import calculate_dynamic_critical_path
 from .services.delay_analysis import analyze_project_delay
 from .services.delay_event_impact import analyze_delay_event_impact
 from .services.delay_event_concurrency import analyze_delay_event_concurrency
+from .services.delay_event_combined_impact import analyze_delay_event_combined_impact
 from .services.delay_events import (
     CAUSE_CATEGORIES,
     EVENT_STATUSES,
@@ -706,6 +707,7 @@ class DelayEventConcurrencyDialog(QDialog):
         self.setWindowTitle("بررسی هم‌زمانی رویدادهای تأخیر")
         self.setLayoutDirection(Qt.RightToLeft)
         self.resize(1450, 760)
+        self.parent_report_as_of = report.get("as_of")
         root = QVBoxLayout(self)
 
         summary = QLabel(
@@ -728,7 +730,8 @@ class DelayEventConcurrencyDialog(QDialog):
             self.window_table,
             ["شروع هم‌پوشانی", "پایان هم‌پوشانی", "مدت (روز تقویمی)", "رویدادهای فعال"],
         )
-        windows = report.get("overlap_windows", [])
+        self.windows = list(report.get("overlap_windows", []))
+        windows = self.windows
         self.window_table.setRowCount(len(windows))
         for index, window in enumerate(windows):
             event_text = "؛ ".join(
@@ -744,6 +747,9 @@ class DelayEventConcurrencyDialog(QDialog):
             for column, value in enumerate(values):
                 self.window_table.setItem(index, column, QTableWidgetItem(str(value)))
         root.addWidget(self.window_table)
+        self.combined_button = QPushButton("تحلیل ترکیبی پنجره منتخب")
+        self.combined_button.clicked.connect(self.show_combined_impact)
+        root.addWidget(self.combined_button)
 
         root.addWidget(QLabel("مقایسه زوجی رویدادهای هم‌پوشان"))
         self.pair_table = QTableWidget()
@@ -794,6 +800,119 @@ class DelayEventConcurrencyDialog(QDialog):
         )
         unresolved_label.setWordWrap(True)
         root.addWidget(unresolved_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        root.addWidget(buttons)
+
+
+    def show_combined_impact(self):
+        row = self.window_table.currentRow()
+        if row < 0 or row >= len(self.windows):
+            QMessageBox.information(
+                self, "تحلیل ترکیبی", "ابتدا یک پنجره هم‌پوشانی را انتخاب کنید."
+            )
+            return
+        window = self.windows[row]
+        event_ids = list(window.get("event_ids", []))
+        if len(event_ids) < 2:
+            QMessageBox.information(
+                self, "تحلیل ترکیبی", "پنجره منتخب حداقل دو رویداد فعال ندارد."
+            )
+            return
+        conn = connect()
+        try:
+            combined_report = analyze_delay_event_combined_impact(
+                conn, event_ids, as_of=self.parent_report_as_of
+            )
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "تحلیل ترکیبی رویدادها", str(error))
+            return
+        finally:
+            conn.close()
+        dialog = DelayEventCombinedImpactDialog(combined_report, self)
+        dialog.exec()
+
+
+class DelayEventCombinedImpactDialog(QDialog):
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل ترکیبی اثر رویدادهای تأخیر")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1450, 760)
+        root = QVBoxLayout(self)
+
+        summary = QLabel(
+            f"رویدادهای ترکیب‌شده: {len(report.get('events', []))}    "
+            f"خط مبنای مشترک: {report.get('baseline_name') or '—'} "
+            f"({report.get('baseline_created_at') or '—'})\n"
+            f"پنجره هم‌پوشانی مشترک: {format_date(report.get('overlap_start'))} "
+            f"تا {format_date(report.get('overlap_end'))} "
+            f"({report.get('overlap_calendar_days', 0)} روز تقویمی)\n"
+            f"پایان پروژه بدون رویداد: {format_date(report.get('pre_event_project_finish'))}    "
+            f"پایان با اثر ترکیبی: {format_date(report.get('combined_project_finish'))}\n"
+            f"اثر خالص ترکیبی: {report.get('combined_net_project_impact_scheduled_days', 0)} "
+            f"روز برنامه‌ای / {report.get('combined_net_project_impact_calendar_days', 0)} روز تقویمی"
+        )
+        summary.setWordWrap(True)
+        root.addWidget(summary)
+
+        effects = QLabel(
+            f"جمع اثرهای مستقل: {report.get('sum_of_individual_project_impacts_days', 0)} روز    "
+            f"اثر ترکیبی شبکه: {report.get('combined_net_project_impact_scheduled_days', 0)} روز    "
+            f"اختلاف غیرقابل‌جمع‌بودن آثار: {report.get('non_additive_difference_days', 0)} روز\n"
+            f"کل روزهای اعمال‌شده روی فعالیت‌ها: {report.get('total_applied_event_days', 0)} "
+            "روز فعالیت؛ این مقدار معادل تأخیر پروژه یا شناوری جذب‌شده نیست."
+        )
+        effects.setWordWrap(True)
+        root.addWidget(effects)
+
+        note = QLabel(report.get("qualification", ""))
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        root.addWidget(QLabel("رویدادها و اثر مستقل هرکدام"))
+        self.event_table = QTableWidget()
+        _configure_table(
+            self.event_table,
+            ["شناسه", "عنوان رویداد", "فعالیت متأثر", "مکانیزم", "روز اعمال‌شده", "اثر مستقل بر پایان پروژه"],
+        )
+        events = report.get("individual_results", [])
+        self.event_table.setRowCount(len(events))
+        for index, event in enumerate(events):
+            values = [
+                event.get("event_id"),
+                event.get("title"),
+                event.get("activity_title"),
+                event.get("impact_mode_label"),
+                event.get("applied_impact_days"),
+                event.get("individual_net_project_impact_days"),
+            ]
+            for column, value in enumerate(values):
+                self.event_table.setItem(index, column, QTableWidgetItem(str(value if value is not None else "—")))
+        root.addWidget(self.event_table)
+
+        root.addWidget(QLabel("تغییرات شبکه در سناریوی ترکیبی"))
+        self.activity_table = QTableWidget()
+        _configure_table(
+            self.activity_table,
+            ["فعالیت", "پایان قبل", "پایان در سناریوی ترکیبی", "جابجایی (روز برنامه‌ای)", "بحرانی قبل", "بحرانی بعد"],
+        )
+        activity_impacts = report.get("activity_impacts", [])
+        self.activity_table.setRowCount(len(activity_impacts))
+        for index, activity in enumerate(activity_impacts):
+            values = [
+                activity.get("title"),
+                format_date(activity.get("before_finish")),
+                format_date(activity.get("after_finish")),
+                activity.get("finish_shift_days"),
+                "بله" if activity.get("critical_before") else "خیر",
+                "بله" if activity.get("critical_after") else "خیر",
+            ]
+            for column, value in enumerate(values):
+                self.activity_table.setItem(index, column, QTableWidgetItem(str(value if value is not None else "—")))
+        root.addWidget(self.activity_table, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
