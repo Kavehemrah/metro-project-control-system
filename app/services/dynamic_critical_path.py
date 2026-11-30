@@ -132,7 +132,7 @@ def calculate_dynamic_critical_path(
     as_of = parse_date(as_of) or date.today()
     holidays = project_holidays(conn, project_id)
     anchor = normalize_workday(as_of, holidays)
-    next_workday = shift_days(anchor, 1, holidays)
+    next_workday = shift_days(as_of, 1, holidays)
 
     schedule = calculate_schedule(conn, project_id=project_id, as_of=as_of, persist=False)
     forecast_by_id = {item["id"]: item for item in schedule.get("activities", [])}
@@ -260,6 +260,9 @@ def calculate_dynamic_critical_path(
             "early_start_idx": None,
             "early_finish_idx": None,
             "relation_start_idx": None,
+            "early_start_date": None,
+            "early_finish_date": None,
+            "relation_start_date": None,
             "uncertain": False,
             "uncertainty_reason": None,
             "dependency_uncertain": False,
@@ -282,9 +285,12 @@ def calculate_dynamic_critical_path(
                 node["uncertain"] = True
                 node["uncertainty_reason"] = "COMPLETED_WITHOUT_ACTUAL_FINISH"
             else:
-                node["early_start_idx"] = to_index(actual_start or actual_finish)
+                node["early_start_date"] = actual_start or actual_finish
+                node["early_finish_date"] = actual_finish
+                node["relation_start_date"] = actual_start or actual_finish
+                node["early_start_idx"] = to_index(node["early_start_date"])
                 node["early_finish_idx"] = to_index(actual_finish)
-                node["relation_start_idx"] = to_index(actual_start or actual_finish)
+                node["relation_start_idx"] = to_index(node["relation_start_date"])
         elif status == "IN_PROGRESS":
             node["state"] = "in_progress"
             if actual_start is None:
@@ -299,24 +305,39 @@ def calculate_dynamic_critical_path(
                     remaining_days = max(1, math.ceil(remaining_qty / rate))
                     node["duration"] = remaining_days
                     node["remaining_duration_days"] = remaining_days
-                    node["early_start_idx"] = to_index(next_workday)
-                    node["early_finish_idx"] = to_index(
-                        finish_date(next_workday, remaining_days, holidays)
+                    node["early_start_date"] = next_workday
+                    node["early_finish_date"] = finish_date(
+                        next_workday, remaining_days, holidays
                     )
-                    node["relation_start_idx"] = to_index(actual_start)
+                    node["relation_start_date"] = actual_start
+                    node["early_start_idx"] = to_index(node["early_start_date"])
+                    node["early_finish_idx"] = to_index(node["early_finish_date"])
+                    node["relation_start_idx"] = to_index(node["relation_start_date"])
         else:
             node["state"] = "not_started"
             node["remaining_duration_days"] = node["duration"]
-            baseline_start = parse_date(row["start_date"])
-            baseline_start = (
-                normalize_workday(baseline_start, holidays)
-                if baseline_start is not None else None
-            )
-            if baseline_start is not None and baseline_start > anchor:
-                node["early_start_idx"] = to_index(baseline_start)
+            # Excel-imported cumulative actuals have no reliable start date in
+            # this table. Do not silently schedule such work as not started.
+            if float(row["baseline_actual_qty"] or 0) > 0 and actual_start is None:
+                node["uncertain"] = True
+                node["uncertainty_reason"] = "IMPORTED_ACTUAL_WITHOUT_DATED_HISTORY"
             else:
-                node["early_start_idx"] = to_index(next_workday)
-            node["relation_start_idx"] = node["early_start_idx"]
+                baseline_start = parse_date(row["start_date"])
+                baseline_start = (
+                    normalize_workday(baseline_start, holidays)
+                    if baseline_start is not None else None
+                )
+                if baseline_start is not None and baseline_start > anchor:
+                    node["early_start_idx"] = to_index(baseline_start)
+                else:
+                    node["early_start_idx"] = to_index(next_workday)
+                node["early_start_date"] = to_date(node["early_start_idx"])
+                node["early_finish_date"] = finish_date(
+                    node["early_start_date"], node["duration"], holidays
+                )
+                node["relation_start_date"] = node["early_start_date"]
+                node["early_finish_idx"] = to_index(node["early_finish_date"])
+                node["relation_start_idx"] = node["early_start_idx"]
 
         nodes[activity_id] = node
 
@@ -337,24 +358,36 @@ def calculate_dynamic_critical_path(
 
             relation = edge["relation"]
             lag = edge["lag"]
-            pred_start = predecessor["relation_start_idx"]
-            pred_finish = predecessor["early_finish_idx"]
+            pred_start_date = predecessor["relation_start_date"]
+            pred_finish_date = predecessor["early_finish_date"]
+            required_finish_date = None
             if relation == "fs":
-                required_start = pred_finish + lag + 1
+                required_start_date = shift_days(pred_finish_date, lag + 1, holidays)
             elif relation == "ss":
-                required_start = pred_start + lag
+                required_start_date = shift_days(pred_start_date, lag, holidays)
             elif relation == "ff":
-                required_start = pred_finish + lag - max(0, node["duration"] - 1)
+                required_finish_date = shift_days(pred_finish_date, lag, holidays)
+                required_start_date = shift_days(
+                    required_finish_date, -(max(1, node["duration"]) - 1), holidays
+                )
             else:
-                required_start = pred_start + lag - max(0, node["duration"] - 1)
+                required_finish_date = shift_days(pred_start_date, lag, holidays)
+                required_start_date = shift_days(
+                    required_finish_date, -(max(1, node["duration"]) - 1), holidays
+                )
+            required_start = to_index(required_start_date)
 
             if node["state"] == "not_started":
                 node["early_start_idx"] = max(node["early_start_idx"], required_start)
-                node["early_finish_idx"] = node["early_start_idx"] + node["duration"] - 1
+                node["early_start_date"] = to_date(node["early_start_idx"])
+                node["early_finish_date"] = finish_date(
+                    node["early_start_date"], node["duration"], holidays
+                )
+                node["early_finish_idx"] = to_index(node["early_finish_date"])
                 node["relation_start_idx"] = node["early_start_idx"]
+                node["relation_start_date"] = node["early_start_date"]
             elif node["state"] == "in_progress":
-                actual_start_idx = to_index(node["actual_start"])
-                if relation in ("fs", "ss") and required_start > actual_start_idx:
+                if relation in ("fs", "ss") and required_start_date > node["actual_start"]:
                     violation = {
                         "activity_id": activity_id,
                         "predecessor_activity_id": edge["predecessor"],
@@ -363,28 +396,21 @@ def calculate_dynamic_critical_path(
                     }
                     node["dependency_violations"].append(violation)
                     violations.append(violation)
-                if relation in ("ff", "sf"):
-                    required_finish = (
-                        pred_finish + lag if relation == "ff" else pred_start + lag
+                if relation in ("ff", "sf") and required_finish_date > node["early_finish_date"]:
+                    node["early_finish_date"] = required_finish_date
+                    node["early_finish_idx"] = to_index(required_finish_date)
+                    node["duration"] = max(
+                        1,
+                        node["early_finish_idx"] - to_index(next_workday) + 1,
                     )
-                    if required_finish > node["early_finish_idx"]:
-                        node["early_finish_idx"] = required_finish
-                        node["duration"] = max(
-                            1,
-                            node["early_finish_idx"] - to_index(next_workday) + 1,
-                        )
-                        node["remaining_duration_days"] = node["duration"]
+                    node["remaining_duration_days"] = node["duration"]
             else:
-                actual_start_idx = to_index(node["actual_start"] or node["actual_finish"])
-                actual_finish_idx = to_index(node["actual_finish"])
+                actual_start_date = node["actual_start"] or node["actual_finish"]
+                actual_finish_date = node["actual_finish"]
                 violated = (
-                    required_start > actual_start_idx
+                    required_start_date > actual_start_date
                     if relation in ("fs", "ss")
-                    else (
-                        pred_finish + lag > actual_finish_idx
-                        if relation == "ff"
-                        else pred_start + lag > actual_finish_idx
-                    )
+                    else required_finish_date > actual_finish_date
                 )
                 if violated:
                     violation = {
@@ -489,10 +515,16 @@ def calculate_dynamic_critical_path(
                     else latest_start_idx - early_start_idx
                 )
             item.update({
-                "earliest_start": to_date(early_start_idx),
-                "earliest_finish": to_date(early_finish_idx),
-                "latest_start": to_date(latest_start_idx),
-                "latest_finish": to_date(latest_finish_idx),
+                "earliest_start": node["early_start_date"],
+                "earliest_finish": node["early_finish_date"],
+                "latest_start": (
+                    node["early_start_date"]
+                    if node["state"] == "completed" else to_date(latest_start_idx)
+                ),
+                "latest_finish": (
+                    node["early_finish_date"]
+                    if node["state"] == "completed" else to_date(latest_finish_idx)
+                ),
                 "total_float_days": total_float,
                 "critical_candidate": total_float <= 0 and node["state"] != "completed",
                 "critical": (
@@ -506,7 +538,8 @@ def calculate_dynamic_critical_path(
         results.append(item)
 
     known_project_finish = (
-        to_date(known_finish_idx) if known_finish_idx is not None else None
+        max(nodes[key]["early_finish_date"] for key in known_ids)
+        if known_finish_idx is not None else None
     )
     return {
         "as_of": as_of,
