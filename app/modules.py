@@ -436,7 +436,7 @@ class DelayEventRegisterDialog(QDialog):
         self.table = QTableWidget()
         _configure_table(
             self.table,
-            ["شناسه", "عنوان رویداد", "فعالیت مرتبط", "خط مبنای پیش از رویداد", "دسته علت", "عامل منتسب", "شروع", "پایان", "ادعای اثر (روز)", "ارزیابی (روز)", "تمدید مصوب (روز)", "وضعیت", "آخرین ویرایش"],
+            ["شناسه", "عنوان رویداد", "فعالیت مرتبط", "خط مبنای پیش از رویداد", "مکانیزم اثر", "دسته علت", "عامل منتسب", "شروع", "پایان", "ادعای اثر (روز)", "ارزیابی (روز)", "تمدید مصوب (روز)", "وضعیت", "آخرین ویرایش"],
         )
         root.addWidget(self.table, 1)
         self.add_button.clicked.connect(self.add_event)
@@ -499,6 +499,7 @@ class DelayEventRegisterDialog(QDialog):
             values = [
                 record["id"], record["title"], record["activity_title"] or "—",
                 record["impact_baseline_name"] or "—",
+                IMPACT_MODES.get(record["impact_mode"], "—"),
                 record["cause_category"], record["responsible_party"],
                 format_date(record["start_date"]) if record["start_date"] else "—",
                 format_date(record["end_date"]) if record["end_date"] else "—",
