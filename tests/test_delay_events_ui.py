@@ -45,6 +45,42 @@ def test_delay_event_register_dialog_loads_events_and_activity_link(monkeypatch,
     assert dialog.table.rowCount() == 1
     assert dialog.table.item(0, 1).text() == "عدم تحویل جبهه"
     assert dialog.table.item(0, 2).text() == "بتن‌ریزی اسلب"
-    assert dialog.table.item(0, 7).text() == "2"
+    assert dialog.table.item(0, 3).text() == "—"
+    assert dialog.table.item(0, 8).text() == "2"
+    dialog.close()
+    app.processEvents()
+
+
+def test_delay_event_impact_dialog_displays_net_project_effect():
+    app = QApplication.instance() or QApplication([])
+    from datetime import date
+
+    report = {
+        "event_title": "عدم تحویل جبهه",
+        "affected_activity_title": "ریل‌گذاری",
+        "baseline_name": "به‌روزرسانی پیش از رویداد",
+        "baseline_created_at": "2026-11-30 10:00:00",
+        "pre_event_project_finish": date(2026, 12, 10),
+        "impacted_project_finish": date(2026, 12, 13),
+        "net_project_impact_scheduled_days": 3,
+        "net_project_impact_calendar_days": 3,
+        "float_absorbed_days": 2,
+        "qualification": "تحلیل سناریویی است و مسئولیت قراردادی را اثبات نمی‌کند.",
+        "rounding_note": "بدون گرد کردن.",
+        "activity_impacts": [
+            {
+                "title": "ریل‌گذاری",
+                "before_finish": date(2026, 12, 5),
+                "after_finish": date(2026, 12, 8),
+                "finish_shift_days": 3,
+                "critical_before": False,
+                "critical_after": True,
+            }
+        ],
+    }
+    dialog = modules.DelayEventImpactDialog(report)
+    assert dialog.table.rowCount() == 1
+    assert dialog.table.item(0, 0).text() == "ریل‌گذاری"
+    assert dialog.table.item(0, 3).text() == "3"
     dialog.close()
     app.processEvents()
