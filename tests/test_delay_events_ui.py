@@ -46,7 +46,8 @@ def test_delay_event_register_dialog_loads_events_and_activity_link(monkeypatch,
     assert dialog.table.item(0, 1).text() == "عدم تحویل جبهه"
     assert dialog.table.item(0, 2).text() == "بتن‌ریزی اسلب"
     assert dialog.table.item(0, 3).text() == "—"
-    assert dialog.table.item(0, 8).text() == "2"
+    assert dialog.table.item(0, 4).text() == "افزایش مدت فعالیت"
+    assert dialog.table.item(0, 9).text() == "2"
     dialog.close()
     app.processEvents()
 
