@@ -10,7 +10,7 @@ from datetime import date
 
 from app.services.dynamic_critical_path import calculate_dynamic_critical_path
 from app.services.schedule_analysis import analyze_critical_path
-from app.services.work_calendar import day_index, parse_date, project_holidays
+from app.services.work_calendar import day_index, parse_date
 
 
 def analyze_project_delay(
@@ -116,12 +116,15 @@ def analyze_project_delay(
         (parse_date(row["finish_date"]) for row in snapshots),
         default=None,
     )
+    baseline_network_finish = max(
+        (parse_date(row.get("earliest_finish")) for row in baseline_cpm.get("activities", [])),
+        default=None,
+    )
     baseline_by_id = {row["activity_id"]: row for row in snapshots}
     baseline_cpm_by_id = {
         row["id"]: row for row in baseline_cpm.get("activities", [])
     }
     dynamic_by_id = {row["id"]: row for row in dynamic.get("activities", [])}
-    current_holidays = project_holidays(conn, project_id)
 
     results = []
     for activity_id, live in dynamic_by_id.items():
@@ -151,7 +154,7 @@ def analyze_project_delay(
             if comparison_finish and baseline_activity_finish else None
         )
         variance_workdays = (
-            day_index(baseline_activity_finish, comparison_finish, current_holidays)
+            day_index(baseline_activity_finish, comparison_finish, baseline_holidays)
             if comparison_finish and baseline_activity_finish else None
         )
         baseline_float = baseline_cpm_by_id.get(activity_id, {}).get("total_float_days")
@@ -199,6 +202,27 @@ def analyze_project_delay(
             "responsibility_assessment": "NOT_ASSESSED",
         })
 
+    for activity_id, snapshot in baseline_by_id.items():
+        if activity_id in dynamic_by_id:
+            continue
+        results.append({
+            "id": activity_id,
+            "row_no": snapshot["row_no"],
+            "title": snapshot["title"],
+            "forecast_status": "REMOVED",
+            "baseline_start": parse_date(snapshot["start_date"]),
+            "baseline_finish": parse_date(snapshot["finish_date"]),
+            "baseline_total_float_days": baseline_cpm_by_id.get(activity_id, {}).get("total_float_days"),
+            "baseline_critical": bool(baseline_cpm_by_id.get(activity_id, {}).get("critical")),
+            "finish_variance_calendar_days": None,
+            "finish_variance_workdays": None,
+            "float_consumed_days": None,
+            "remaining_baseline_float_days": None,
+            "delay_signal": "REMOVED_AFTER_BASELINE",
+            "potential_project_impact": bool(baseline_cpm_by_id.get(activity_id, {}).get("critical")),
+            "responsibility_assessment": "NOT_ASSESSED",
+        })
+
     known_finish = parse_date(dynamic.get("known_project_finish"))
     project_finish = parse_date(dynamic.get("project_finish"))
     project_variance = (
@@ -224,6 +248,7 @@ def analyze_project_delay(
         "baseline_name": baseline["name"],
         "as_of": as_of,
         "baseline_project_finish": baseline_finish,
+        "baseline_network_finish": baseline_network_finish,
         "project_finish": project_finish,
         "known_project_finish": known_finish,
         "project_finish_variance_calendar_days": project_variance,
