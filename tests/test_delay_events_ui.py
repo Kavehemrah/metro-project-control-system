@@ -58,6 +58,8 @@ def test_delay_event_impact_dialog_displays_net_project_effect():
     report = {
         "event_title": "عدم تحویل جبهه",
         "affected_activity_title": "ریل‌گذاری",
+        "impact_mode_label": "تعویق شروع فعالیت",
+        "applied_impact_days": 3,
         "baseline_name": "به‌روزرسانی پیش از رویداد",
         "baseline_created_at": "2026-11-30 10:00:00",
         "pre_event_project_finish": date(2026, 12, 10),
