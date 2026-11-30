@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .db import DB_PATH, connect
+from .db import DB_PATH, connect, get_active_project_id
 from .services.control import activity_control, update_activity_rollup
 from .services.dates import format_date, normalize_date
 from .services.forecast import calculate_schedule, forecast_finance
@@ -64,6 +64,12 @@ from .services.activity_costs import (
     activity_resource_forecast,
 )
 from .ui import BLUE, MUTED, TEXT
+
+
+def _resolve_project_id(project_id=None):
+    """Use the one project context shared by the application."""
+    return get_active_project_id() if project_id is None else int(project_id)
+
 from .services.database_safety import (
     create_database_backup,
     restore_database_from_backup,
@@ -412,9 +418,9 @@ class ProjectDelayAnalysisDialog(QDialog):
 
 
 class DelayEventRegisterDialog(QDialog):
-    def __init__(self, project_id=1, parent=None):
+    def __init__(self, project_id=None, parent=None):
         super().__init__(parent)
-        self.project_id = project_id
+        self.project_id = _resolve_project_id(project_id)
         self.setWindowTitle("دفتر ثبت رویدادهای تأخیر")
         self.setLayoutDirection(Qt.RightToLeft)
         self.resize(1450, 720)
@@ -1040,7 +1046,7 @@ class RecordPage(QWidget):
         columns,
         fields,
         table_name,
-        project_id=1,
+        project_id=None,
         query_params=(),
     ):
         super().__init__()
@@ -1050,7 +1056,7 @@ class RecordPage(QWidget):
         self.columns = columns
         self.fields = fields
         self.table_name = table_name
-        self.project_id = project_id
+        self.project_id = _resolve_project_id(project_id)
         self.query_params = query_params
         self.records = []
 
@@ -1215,10 +1221,10 @@ ACTIVITY_FIELDS = [
 class ActivityWorkspaceDialog(QDialog):
     """Activity-centred workspace with dated histories for plan, progress and finance."""
 
-    def __init__(self, activity_id, project_id=1, parent=None):
+    def __init__(self, activity_id, project_id=None, parent=None):
         super().__init__(parent)
         self.activity_id = int(activity_id)
-        self.project_id = int(project_id)
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         self.resize(1080, 720)
         self.activity = None
@@ -1873,7 +1879,7 @@ class ActivityWorkspaceDialog(QDialog):
 
 
 class ActivityPage(RecordPage):
-    def __init__(self, title, progress_only=False):
+    def __init__(self, title, progress_only=False, project_id=None):
         self.progress_only = progress_only
         query = (
             "SELECT * FROM activity WHERE project_id=? "
@@ -1907,6 +1913,7 @@ class ActivityPage(RecordPage):
             columns,
             ACTIVITY_FIELDS,
             "activity",
+            project_id=project_id,
         )
         self.schedule_notice = QLabel()
         self.schedule_notice.setWordWrap(True)
@@ -3482,7 +3489,7 @@ RESOURCE_FIELDS = [
 
 
 class ResourcePage(RecordPage):
-    def __init__(self, title, category):
+    def __init__(self, title, category, project_id=None):
         self.category = category
         query = """
             SELECT resource.*,
@@ -3552,6 +3559,7 @@ class ResourcePage(RecordPage):
             ],
             RESOURCE_FIELDS,
             "resource",
+            project_id=project_id,
             query_params=(category,) if category else (),
         )
         help_text = {
@@ -3602,7 +3610,7 @@ RISK_FIELDS = [
 
 
 class RiskPage(RecordPage):
-    def __init__(self):
+    def __init__(self, project_id=None):
         super().__init__(
             "ریسک و اقدامات اصلاحی",
             "SELECT * FROM risk WHERE project_id=? ORDER BY score DESC",
@@ -3619,6 +3627,7 @@ class RiskPage(RecordPage):
             ],
             RISK_FIELDS,
             "risk",
+            project_id=project_id,
         )
         help_notice = QLabel(
             "اینجا ریسک‌های پروژه و اقدام پیشنهادی را ثبت کن؛ برای هر ریسک احتمال، اثر، کنترل موجود و اقدام لازم را وارد کن. "
@@ -3642,9 +3651,9 @@ class ActivityCostResourcePage(QWidget):
 
     COST_CATEGORIES = ["مصالح", "ماشین‌آلات", "نیروی انسانی", "پیمانکار", "حمل", "سایر"]
 
-    def __init__(self, project_id=1):
+    def __init__(self, project_id=None):
         super().__init__()
-        self.project_id = project_id
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -4210,8 +4219,9 @@ class ActivityCostResourcePage(QWidget):
 
 
 class FinancePage(QWidget):
-    def __init__(self):
+    def __init__(self, project_id=None):
         super().__init__()
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -4361,7 +4371,7 @@ class FinancePage(QWidget):
         if activity_id is None:
             QMessageBox.warning(self, "فعالیت نامعتبر", "شناسه فعالیت در این ردیف پیدا نشد.")
             return
-        dialog = ActivityWorkspaceDialog(activity_id, 1, self)
+        dialog = ActivityWorkspaceDialog(activity_id, self.project_id, self)
         dialog.exec()
         self.refresh()
 
@@ -4369,30 +4379,35 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             rows = conn.execute(
-                "SELECT month, revenue, cost FROM monthly_finance WHERE project_id=1 ORDER BY id"
+                "SELECT month, revenue, cost FROM monthly_finance WHERE project_id=? ORDER BY id",
+                (self.project_id,),
             ).fetchall()
             totals = conn.execute(
-                "SELECT revenue, cost, balance FROM kpi WHERE project_id=1 ORDER BY id DESC LIMIT 1"
+                "SELECT revenue, cost, balance FROM kpi WHERE project_id=? ORDER BY id DESC LIMIT 1",
+                (self.project_id,),
             ).fetchone()
-            forecast = forecast_finance(conn, 1)
-            performance = finance_performance(conn, 1)
-            cost_coverage = activity_cost_coverage(conn, 1)
+            forecast = forecast_finance(conn, self.project_id)
+            performance = finance_performance(conn, self.project_id)
+            cost_coverage = activity_cost_coverage(conn, self.project_id)
             actual_entries = conn.execute(
                 """
                 SELECT e.*, a.row_no, a.title AS activity_title
                 FROM actual_finance_entry e
                 LEFT JOIN activity a ON a.id=e.activity_id
-                WHERE e.project_id=1
+                WHERE e.project_id=?
                 ORDER BY e.entry_date DESC, e.id DESC
-                """
+                """,
+                (self.project_id,),
             ).fetchall()
             activities = conn.execute(
-                "SELECT id,row_no,title,zone FROM activity WHERE project_id=1 ORDER BY row_no,id"
+                "SELECT id,row_no,title,zone FROM activity WHERE project_id=? ORDER BY row_no,id",
+                (self.project_id,),
             ).fetchall()
             allocation_rows = []
             for table_name, label in (("revenue_entry", "درآمد"), ("cost_entry", "هزینه")):
                 for entry in conn.execute(
-                    f"SELECT id,activity_id,period,category,amount FROM {table_name} WHERE project_id=1 ORDER BY period,id"
+                    f"SELECT id,activity_id,period,category,amount FROM {table_name} WHERE project_id=? ORDER BY period,id",
+                    (self.project_id,),
                 ).fetchall():
                     allocation_rows.append((table_name, label, entry))
         finally:
@@ -4586,8 +4601,8 @@ class FinancePage(QWidget):
                 selector = self.allocations_table.cellWidget(row_index, 4)
                 activity_id = selector.currentData() if selector is not None else None
                 conn.execute(
-                    f"UPDATE {table_name} SET activity_id=? WHERE id=? AND project_id=1",
-                    (activity_id, entry_id),
+                    f"UPDATE {table_name} SET activity_id=? WHERE id=? AND project_id=?",
+                    (activity_id, entry_id, self.project_id),
                 )
             conn.commit()
         except Exception:
@@ -4603,7 +4618,8 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             activities = conn.execute(
-                "SELECT id,row_no,title,zone FROM activity WHERE project_id=1 ORDER BY row_no,id"
+                "SELECT id,row_no,title,zone FROM activity WHERE project_id=? ORDER BY row_no,id",
+                (self.project_id,),
             ).fetchall()
         finally:
             conn.close()
@@ -4643,7 +4659,7 @@ class FinancePage(QWidget):
             try:
                 record_actual(
                     conn,
-                    project_id=1,
+                    project_id=self.project_id,
                     entry_date=normalized_date,
                     period=values["period"],
                     entry_type=entry_type,
@@ -4675,8 +4691,8 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             existing = conn.execute(
-                "SELECT * FROM actual_finance_entry WHERE id=? AND project_id=1 AND source='MANUAL'",
-                (entry_id,),
+                "SELECT * FROM actual_finance_entry WHERE id=? AND project_id=? AND source='MANUAL'",
+                (entry_id, self.project_id),
             ).fetchone()
         finally:
             conn.close()
@@ -4700,8 +4716,8 @@ class FinancePage(QWidget):
         conn = connect()
         try:
             conn.execute(
-                "DELETE FROM actual_finance_entry WHERE id=? AND project_id=1 AND source='MANUAL'",
-                (entry_id,),
+                "DELETE FROM actual_finance_entry WHERE id=? AND project_id=? AND source='MANUAL'",
+                (entry_id, self.project_id),
             )
             conn.commit()
         finally:
@@ -4710,8 +4726,9 @@ class FinancePage(QWidget):
 
 
 class ReportsPage(QWidget):
-    def __init__(self):
+    def __init__(self, project_id=None):
         super().__init__()
+        self.project_id = _resolve_project_id(project_id)
         self.setLayoutDirection(Qt.RightToLeft)
         layout = QVBoxLayout(self)
         title = QLabel("گزارش‌ها")
@@ -4779,7 +4796,7 @@ class ReportsPage(QWidget):
 
         conn = connect()
         try:
-            rows = conn.execute(query, (1,)).fetchall()
+            rows = conn.execute(query, (self.project_id,)).fetchall()
         finally:
             conn.close()
 
