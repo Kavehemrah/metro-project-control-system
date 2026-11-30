@@ -339,8 +339,9 @@ class ProjectDelayAnalysisDialog(QDialog):
         note = QLabel(
             "این گزارش انحراف فعالیت‌ها و مصرف شناوری را نشان می‌دهد. اعداد «سهم تأخیر» "
             "به‌صورت جمع‌پذیر تفسیر نمی‌شوند؛ فعالیت‌های موازی ممکن است هم‌زمان تأخیر داشته باشند. "
-            "مسئولیت قراردادی پیمانکار یا کارفرما از این داده‌ها استنتاج نمی‌شود و نیازمند "
-            "ثبت مستند علت، مسئولیت، مکاتبات و تمدیدهای مجاز است."
+            "رویدادهای ثبت‌شده در ستون مربوط صرفاً سوابق مستند هستند و اثر علّی یا روزهای قابل قبول "
+            "از آن‌ها به‌صورت خودکار استنتاج نمی‌شود. مسئولیت قراردادی پیمانکار یا کارفرما نیز نیازمند "
+            "بررسی مستند علت، مسئولیت، مکاتبات و تمدیدهای مجاز است."
         )
         note.setWordWrap(True)
         root.addWidget(note)
@@ -352,7 +353,7 @@ class ProjectDelayAnalysisDialog(QDialog):
                 "ردیف", "شرح فعالیت", "وضعیت", "پایان خط مبنا",
                 "پایان واقعی / پیش‌بینی", "انحراف (روز تقویمی)",
                 "شناوری مبنا", "شناوری باقی‌مانده", "سیگنال تأخیر",
-                "اثر بالقوه بر پایان پروژه",
+                "اثر بالقوه بر پایان پروژه", "رویدادهای ثبت‌شده",
             ],
         )
         self.table.setSortingEnabled(False)
@@ -385,6 +386,7 @@ class ProjectDelayAnalysisDialog(QDialog):
                 str(remaining_float) if remaining_float is not None else "—",
                 self.SIGNAL_LABELS.get(row.get("delay_signal"), row.get("delay_signal") or "—"),
                 "بله" if row.get("potential_project_impact") else "خیر",
+                "؛ ".join("#{} {} ({})".format(event["id"], event["title"], event["status"]) for event in row.get("delay_events", [])) or "—",
             ]
             for column, value in enumerate(values):
                 item = _CriticalPathTableItem(str(value))
