@@ -36,6 +36,7 @@ from .db import DB_PATH, connect
 from .services.control import activity_control, update_activity_rollup
 from .services.dates import format_date, normalize_date
 from .services.forecast import calculate_schedule, forecast_finance
+from .services.dynamic_critical_path import calculate_dynamic_critical_path
 from .services.schedule_analysis import analyze_critical_path
 from .services.schedule_baseline import (
     compare_schedule_to_baseline,
@@ -64,6 +65,187 @@ def _configure_table(table, headers):
     table.setWordWrap(False)
     table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
     table.verticalHeader().setDefaultSectionSize(36)
+
+
+class _CriticalPathTableItem(QTableWidgetItem):
+    def __lt__(self, other):
+        left = self.data(Qt.UserRole)
+        right = other.data(Qt.UserRole)
+        if left is not None and right is not None:
+            return left < right
+        return self.text() < other.text()
+
+
+class DynamicCriticalPathDialog(QDialog):
+    STATUS_LABELS = {
+        "COMPLETED": "تکمیل‌شده",
+        "IN_PROGRESS": "در حال اجرا",
+        "NOT_STARTED": "شروع‌نشده",
+        "RESCHEDULED": "زمان‌بندی مجدد",
+        "NOT_STARTED_OVERDUE": "عقب‌افتاده و بدون شروع",
+        "BLOCKED_BY_UNKNOWN_PREDECESSOR": "مسدود / پیش‌نیاز نامشخص",
+    }
+
+    def __init__(self, result, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("تحلیل مسیر بحرانی پویا")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1420, 760)
+        self.rows = list(result.get("activities", []))
+
+        root = QVBoxLayout(self)
+        summary = QLabel()
+        summary.setWordWrap(True)
+        finish = result.get("project_finish")
+        known_finish = result.get("known_project_finish")
+        if result.get("project_finish_indeterminate"):
+            finish_text = (
+                "نامشخص؛ حداقل پایان شبکه قابل محاسبه: "
+                + (format_date(known_finish) if known_finish else "—")
+            )
+        else:
+            finish_text = format_date(finish) if finish else "—"
+        summary.setText(
+            f"تاریخ مبنا: {format_date(result.get('as_of'))}    "
+            f"پایان پیش‌بینی پروژه: {finish_text}    "
+            f"فعالیت بحرانی قطعی: {len(result.get('critical_activity_ids', []))}    "
+            f"فعالیت نامطمئن: {len(result.get('uncertain_activity_ids', []))}    "
+            f"مغایرت رابطه پیش‌نیازی: {len(result.get('dependency_violations', []))}"
+        )
+        summary.setStyleSheet(
+            "background:#EEF4F8;color:#29445A;border:1px solid #D5E2EA;"
+            "border-radius:6px;padding:8px 10px;"
+        )
+        root.addWidget(summary)
+
+        explanation = QLabel(
+            "این تحلیل بر مبنای عملکرد واقعی، مانده کار، نرخ تولید مشاهده‌شده و روابط پیش‌نیازی است. "
+            "فعالیت‌های عقب‌افتاده‌ای که شروع واقعی ندارند و توالی‌های وابسته به آن‌ها تاریخ ساختگی نمی‌گیرند. "
+            "مسیر بحرانی قطعی فقط وقتی اعلام می‌شود که پایان تمام فعالیت‌های پروژه قابل برآورد باشد."
+        )
+        explanation.setWordWrap(True)
+        root.addWidget(explanation)
+
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("جستجو در ردیف یا شرح فعالیت")
+        filters.addWidget(self.search, 1)
+        self.status_filter = QComboBox()
+        self.status_filter.addItem("همه فعالیت‌ها", "all")
+        self.status_filter.addItem("بحرانی", "critical")
+        self.status_filter.addItem("دارای شناوری", "float")
+        self.status_filter.addItem("نامطمئن / مسدود", "uncertain")
+        self.status_filter.addItem("در حال اجرا", "in_progress")
+        self.status_filter.addItem("شروع‌نشده", "not_started")
+        self.status_filter.addItem("تکمیل‌شده", "completed")
+        filters.addWidget(self.status_filter)
+        root.addLayout(filters)
+
+        self.table = QTableWidget()
+        _configure_table(
+            self.table,
+            [
+                "ردیف", "شرح فعالیت", "وضعیت", "مدت باقی‌مانده",
+                "شروع زودترین", "پایان زودترین",
+                "شروع دیرترین", "پایان دیرترین",
+                "شناوری کل (روز برنامه‌ای)", "تحلیل", "ملاحظات",
+            ],
+        )
+        self.table.setSortingEnabled(True)
+        root.addWidget(self.table, 1)
+
+        self.search.textChanged.connect(self.refresh)
+        self.status_filter.currentIndexChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        query = self.search.text().strip().casefold()
+        selected = self.status_filter.currentData()
+        visible = []
+        for row in self.rows:
+            title = str(row.get("title") or "")
+            row_no = str(row.get("row_no") or "")
+            if query and query not in title.casefold() and query not in row_no.casefold():
+                continue
+            if selected == "critical" and not row.get("critical"):
+                continue
+            if selected == "float" and (
+                row.get("uncertain") or row.get("critical")
+                or row.get("total_float_days") is None
+                or row.get("total_float_days") <= 0
+            ):
+                continue
+            if selected == "uncertain" and not row.get("uncertain"):
+                continue
+            if selected == "in_progress" and row.get("forecast_status") != "IN_PROGRESS":
+                continue
+            if selected == "not_started" and row.get("forecast_status") not in (
+                "NOT_STARTED", "RESCHEDULED", "NOT_STARTED_OVERDUE"
+            ):
+                continue
+            if selected == "completed" and row.get("forecast_status") != "COMPLETED":
+                continue
+            visible.append(row)
+
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(visible))
+        for index, row in enumerate(visible):
+            status = self.STATUS_LABELS.get(
+                row.get("forecast_status"), row.get("forecast_status") or "—"
+            )
+            remaining = row.get("remaining_duration_days")
+            remaining_text = f"{remaining} روز" if remaining is not None else "—"
+            float_days = row.get("total_float_days")
+            float_text = str(float_days) if float_days is not None else "—"
+            if row.get("uncertain"):
+                analysis = "نامطمئن"
+            elif row.get("critical"):
+                analysis = "بحرانی"
+            elif row.get("critical_candidate"):
+                analysis = "نامزد بحرانی؛ پایان پروژه نامشخص"
+            else:
+                analysis = "دارای شناوری"
+            notes = []
+            if row.get("uncertainty_reason"):
+                notes.append(row["uncertainty_reason"])
+            if row.get("dependency_uncertain"):
+                notes.append("وابستگی به پیش‌نیاز نامطمئن")
+            if row.get("dependency_violations"):
+                notes.append(
+                    f"{len(row['dependency_violations'])} مغایرت رابطه پیش‌نیازی"
+                )
+            values = [
+                row.get("row_no") if row.get("row_no") is not None else row.get("id"),
+                row.get("title") or "",
+                status,
+                remaining_text,
+                format_date(row.get("earliest_start")) if row.get("earliest_start") else "—",
+                format_date(row.get("earliest_finish")) if row.get("earliest_finish") else "—",
+                format_date(row.get("latest_start")) if row.get("latest_start") else "—",
+                format_date(row.get("latest_finish")) if row.get("latest_finish") else "—",
+                float_text,
+                analysis,
+                "؛ ".join(notes) if notes else "—",
+            ]
+            for column, value in enumerate(values):
+                item = _CriticalPathTableItem(str(value))
+                if column == 0:
+                    item.setData(Qt.UserRole, int(value))
+                elif column == 3:
+                    item.setData(Qt.UserRole, remaining if remaining is not None else -1)
+                elif column == 8:
+                    item.setData(Qt.UserRole, float_days if float_days is not None else -10**9)
+                elif column in (4, 5, 6, 7):
+                    date_value = row.get((
+                        "earliest_start", "earliest_finish",
+                        "latest_start", "latest_finish",
+                    )[column - 4])
+                    item.setData(
+                        Qt.UserRole,
+                        date_value.toordinal() if date_value else -10**9,
+                    )
+                self.table.setItem(index, column, item)
+        self.table.setSortingEnabled(True)
 
 
 class RecordDialog(QDialog):
@@ -1034,9 +1216,12 @@ class ActivityPage(RecordPage):
         self.dependency_button = QPushButton("مدیریت پیش‌نیازها")
         self.dependency_button.clicked.connect(self.manage_dependencies)
         self.layout().itemAt(2).layout().addWidget(self.dependency_button)
-        self.critical_path_button = QPushButton("تحلیل مسیر بحرانی")
+        self.critical_path_button = QPushButton("مسیر بحرانی پویا")
         self.critical_path_button.clicked.connect(self.show_critical_path)
         self.layout().itemAt(2).layout().addWidget(self.critical_path_button)
+        self.baseline_critical_path_button = QPushButton("CPM برنامه ثبت‌شده")
+        self.baseline_critical_path_button.clicked.connect(self.show_baseline_critical_path)
+        self.layout().itemAt(2).layout().addWidget(self.baseline_critical_path_button)
         self.holiday_button = QPushButton("مدیریت تعطیلات")
         self.holiday_button.clicked.connect(self.manage_holidays)
         self.layout().itemAt(2).layout().addWidget(self.holiday_button)
@@ -1156,42 +1341,72 @@ class ActivityPage(RecordPage):
     def show_critical_path(self):
         conn = connect()
         try:
+            result = calculate_dynamic_critical_path(
+                conn, project_id=self.project_id, as_of=date.today()
+            )
+        except (ValueError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "تحلیل مسیر بحرانی", str(error))
+            return
+        finally:
+            conn.close()
+
+        if result.get("cycle"):
+            QMessageBox.warning(
+                self,
+                "خطای مسیر بحرانی پویا",
+                "در روابط پیش‌نیازی چرخه وجود دارد؛ تحلیل قابل محاسبه نیست. فعالیت‌ها: "
+                + "، ".join(result.get("cycle_titles", [])),
+            )
+            return
+        dialog = DynamicCriticalPathDialog(result, self)
+        dialog.exec()
+
+    def show_baseline_critical_path(self):
+        conn = connect()
+        try:
             activities = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, title, duration_days, start_date, finish_date FROM activity WHERE project_id=? ORDER BY row_no, id",
+                    "SELECT id, title, duration_days, start_date, finish_date "
+                    "FROM activity WHERE project_id=? ORDER BY row_no, id",
                     (self.project_id,),
                 ).fetchall()
             ]
             dependencies = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT activity_id, predecessor_activity_id, relation_type, lag_days FROM activity_dependency WHERE project_id=?",
+                    "SELECT activity_id, predecessor_activity_id, relation_type, lag_days "
+                    "FROM activity_dependency WHERE project_id=?",
                     (self.project_id,),
                 ).fetchall()
             ]
             holidays = [
                 row["holiday_date"]
                 for row in conn.execute(
-                    "SELECT holiday_date FROM calendar_holiday WHERE project_id=? ORDER BY holiday_date",
+                    "SELECT holiday_date FROM calendar_holiday "
+                    "WHERE project_id=? ORDER BY holiday_date",
                     (self.project_id,),
                 ).fetchall()
             ]
-            result = analyze_critical_path(activities, dependencies, holidays=holidays)
+            result = analyze_critical_path(
+                activities, dependencies, holidays=holidays
+            )
         finally:
             conn.close()
 
         if result["cycle"]:
             QMessageBox.warning(
                 self,
-                "خطای مسیر بحرانی",
-                "در وابستگی فعالیت‌ها چرخه وجود دارد؛ مسیر بحرانی قابل محاسبه نیست. فعالیت‌ها: "
+                "خطای CPM برنامه ثبت‌شده",
+                "در وابستگی فعالیت‌ها چرخه وجود دارد؛ تحلیل قابل محاسبه نیست. فعالیت‌ها: "
                 + "، ".join(result.get("cycle_titles", [])),
             )
             return
         critical = [item for item in result["activities"] if item["critical"]]
         lines = [
-            f"مدت کل محاسباتی پروژه: {result['project_duration_days']} روز برنامه‌ای",
+            "این خروجی فقط از تاریخ‌ها و مدت‌های ثبت‌شده در برنامه استفاده می‌کند؛ "
+            "عملکرد واقعی و مانده کار در آن دخالت ندارند.",
+            f"مدت کل محاسباتی: {result['project_duration_days']} روز برنامه‌ای",
             f"تعداد فعالیت‌های بحرانی: {len(critical)}",
             "",
         ]
@@ -1201,10 +1416,11 @@ class ActivityPage(RecordPage):
             lines.append(f"{item['title']} | شروع: {start} | پایان: {finish}")
         lines.extend([
             "",
-            f"تقویم پروژه: فقط تعطیلات ثبت‌شده از زمان برنامه خارج‌اند؛ تعداد تعطیلات ثبت‌شده: {len(holidays)} روز.",
-            "این تحلیل و پیش‌بینی فعالیت‌ها از تقویم تعطیلات یکسان استفاده می‌کنند.",
+            f"تعطیلات ثبت‌شده در تقویم: {len(holidays)} روز.",
         ])
-        QMessageBox.information(self, "تحلیل مسیر بحرانی", "\n".join(lines))
+        QMessageBox.information(
+            self, "CPM برنامه ثبت‌شده (بدون Actual)", "\n".join(lines)
+        )
 
     def capture_schedule_baseline(self):
         name, accepted = QInputDialog.getText(
