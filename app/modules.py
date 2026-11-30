@@ -43,6 +43,7 @@ from .services.delay_event_impact import analyze_delay_event_impact
 from .services.delay_events import (
     CAUSE_CATEGORIES,
     EVENT_STATUSES,
+    IMPACT_MODES,
     RESPONSIBLE_PARTIES,
     create_delay_event,
     list_delay_event_history,
@@ -473,6 +474,7 @@ class DelayEventRegisterDialog(QDialog):
             ("description", "شرح واقعه و توالی رخدادها", "multiline", {"section": "شرح و ارتباط"}),
             ("affected_activity_id", "فعالیت مرتبط", "activity", {"choices": choices, "section": "شرح و ارتباط"}),
             ("impact_baseline_id", "خط مبنای به‌روزرسانی‌شده پیش از رویداد", "baseline", {"choices": baseline_choices, "section": "شرح و ارتباط", "hint": "برای TIA معتبر، این نسخه باید پیش از تاریخ شروع رویداد و ترجیحاً بلافاصله قبل از آن ثبت شده باشد."}),
+            ("impact_mode", "مکانیزم اثر بر فعالیت", "choice", {"choices": list(IMPACT_MODES.values()), "default": IMPACT_MODES["DURATION_EXTENSION"], "section": "شرح و ارتباط"}),
             ("responsible_party", "عامل منتسب / مورد بررسی", "choice", {"choices": list(RESPONSIBLE_PARTIES), "default": "نامشخص", "section": "انتساب و زمان"}),
             ("start_date", "تاریخ شروع", "date", {"section": "انتساب و زمان"}),
             ("end_date", "تاریخ پایان", "date", {"section": "انتساب و زمان"}),
@@ -629,6 +631,8 @@ class DelayEventImpactDialog(QDialog):
         summary = QLabel(
             f"رویداد: {report['event_title']}    "
             f"فعالیت متأثر: {report['affected_activity_title']}\n"
+            f"مکانیزم اثر: {report['impact_mode_label']}    "
+            f"مدت اعمال‌شده: {report['applied_impact_days']} روز برنامه‌ای\n"
             f"خط مبنای پیش از رویداد: {report['baseline_name']} "
             f"({report['baseline_created_at']})\n"
             f"پایان شبکه بدون رویداد: {format_date(report['pre_event_project_finish'])}    "
@@ -710,6 +714,8 @@ class RecordDialog(QDialog):
             elif kind == "choice":
                 widget = QComboBox()
                 widget.addItems(options["choices"])
+                if key == "impact_mode":
+                    value = IMPACT_MODES.get(value, value)
                 if value in options["choices"]:
                     widget.setCurrentText(value)
             elif kind in ("activity", "baseline", "resource"):
@@ -763,7 +769,13 @@ class RecordDialog(QDialog):
             elif kind == "date":
                 result[key] = widget.text().strip() or None
             elif kind == "choice":
-                result[key] = widget.currentText()
+                selected = widget.currentText()
+                if key == "impact_mode":
+                    selected = next(
+                        (mode for mode, label in IMPACT_MODES.items() if label == selected),
+                        "DURATION_EXTENSION",
+                    )
+                result[key] = selected
             elif kind in ("activity", "baseline", "resource"):
                 result[key] = widget.currentData()
             else:
