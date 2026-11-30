@@ -237,7 +237,9 @@ def calculate_dynamic_critical_path(
         remaining_qty = max(0.0, float(forecast.get("remaining_qty", row["quantity"] or 0)))
         records = actual_by_id.get(activity_id, [])
         productive_records = [
-            item for item in records if float(item["quantity"] or 0) > 0
+            item for item in records
+            if float(item["quantity"] or 0) > 0
+            and parse_date(item["actual_date"]) is not None
         ]
         actual_start = min(
             (parse_date(item["actual_date"]) for item in productive_records),
@@ -554,7 +556,7 @@ def calculate_dynamic_critical_path(
         "known_project_finish": known_project_finish,
         "project_finish": None if project_finish_indeterminate else known_project_finish,
         "project_duration_days": (
-            known_finish_idx + 1 if known_finish_idx is not None else 0
+            max(0, known_finish_idx + 1) if known_finish_idx is not None else 0
         ),
         "project_finish_indeterminate": project_finish_indeterminate,
         "dependency_violations": violations,
