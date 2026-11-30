@@ -220,7 +220,7 @@ def update_delay_event(conn, project_id: int, event_id: int, values: dict) -> No
         "title", "description", "cause_category", "responsible_party",
         "affected_activity_id", "start_date", "end_date", "notice_date",
         "notice_reference", "evidence_reference", "claimed_impact_days",
-        "assessed_impact_days", "approved_eot_days", "impact_baseline_id", "status", "assessment_notes",
+        "assessed_impact_days", "approved_eot_days", "impact_baseline_id", "impact_mode", "status", "assessment_notes",
     ]
     conn.execute(
         f"UPDATE delay_event SET {','.join(f'{key}=?' for key in keys)}, "
