@@ -625,3 +625,79 @@ def test_activity_page_exposes_overdue_forecast_status_and_filter(monkeypatch, t
     page.close()
     assert app is not None
 
+
+
+
+def test_dynamic_critical_path_dialog_filters_and_displays_uncertain_activities():
+    from datetime import date
+
+    app = QApplication.instance() or QApplication([])
+    result = {
+        "as_of": date(2026, 10, 15),
+        "project_finish": None,
+        "known_project_finish": date(2026, 10, 24),
+        "project_finish_indeterminate": True,
+        "critical_activity_ids": [],
+        "uncertain_activity_ids": [2],
+        "dependency_violations": [],
+        "activities": [
+            {
+                "id": 1,
+                "row_no": 1,
+                "title": "مونتاژ ریل",
+                "forecast_status": "IN_PROGRESS",
+                "remaining_duration_days": 3,
+                "earliest_start": date(2026, 10, 16),
+                "earliest_finish": date(2026, 10, 18),
+                "latest_start": date(2026, 10, 16),
+                "latest_finish": date(2026, 10, 18),
+                "total_float_days": 0,
+                "critical": False,
+                "critical_candidate": True,
+                "uncertain": False,
+                "uncertainty_reason": None,
+                "dependency_uncertain": False,
+                "dependency_violations": [],
+            },
+            {
+                "id": 2,
+                "row_no": 2,
+                "title": "جوشکاری ریل",
+                "forecast_status": "BLOCKED_BY_UNKNOWN_PREDECESSOR",
+                "remaining_duration_days": None,
+                "earliest_start": None,
+                "earliest_finish": None,
+                "latest_start": None,
+                "latest_finish": None,
+                "total_float_days": None,
+                "critical": False,
+                "critical_candidate": False,
+                "uncertain": True,
+                "uncertainty_reason": "UNKNOWN_PREDECESSOR",
+                "dependency_uncertain": False,
+                "dependency_violations": [],
+            },
+        ],
+    }
+
+    dialog = modules.DynamicCriticalPathDialog(result)
+
+    assert dialog.table.rowCount() == 2
+    assert dialog.table.columnCount() == 11
+    assert "پایان پروژه نامشخص" in dialog.table.item(0, 9).text() or (
+        "پایان پروژه نامشخص" in dialog.table.item(1, 9).text()
+    )
+
+    dialog.status_filter.setCurrentIndex(
+        dialog.status_filter.findData("uncertain")
+    )
+    assert dialog.table.rowCount() == 1
+    assert dialog.table.item(0, 1).text() == "جوشکاری ریل"
+
+    dialog.status_filter.setCurrentIndex(dialog.status_filter.findData("all"))
+    dialog.search.setText("مونتاژ")
+    assert dialog.table.rowCount() == 1
+    assert dialog.table.item(0, 1).text() == "مونتاژ ریل"
+
+    dialog.close()
+    assert app is not None
