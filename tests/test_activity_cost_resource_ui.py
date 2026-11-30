@@ -751,7 +751,10 @@ def test_schedule_tools_dialog_groups_all_advanced_actions_and_dispatches():
     app = QApplication.instance() or QApplication([])
     calls = []
 
-    class Actions:
+    class Actions(modules.QWidget):
+        def __init__(self):
+            super().__init__()
+
         def manage_dependencies(self):
             calls.append("dependencies")
 
