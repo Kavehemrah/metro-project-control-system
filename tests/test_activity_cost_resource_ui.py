@@ -701,3 +701,46 @@ def test_dynamic_critical_path_dialog_filters_and_displays_uncertain_activities(
 
     dialog.close()
     assert app is not None
+
+
+def test_project_delay_analysis_dialog_displays_baseline_variance_and_responsibility_note():
+    from datetime import date
+
+    app = QApplication.instance() or QApplication([])
+    report = {
+        "baseline_name": "خط مبنای مصوب",
+        "as_of": date(2026, 10, 15),
+        "baseline_project_finish": date(2026, 10, 30),
+        "project_finish": date(2026, 11, 4),
+        "known_project_finish": date(2026, 11, 4),
+        "project_finish_variance_calendar_days": 5,
+        "project_finish_indeterminate": False,
+        "activities": [
+            {
+                "id": 7,
+                "row_no": 7,
+                "title": "جوشکاری ریل",
+                "forecast_status": "IN_PROGRESS",
+                "baseline_finish": date(2026, 10, 30),
+                "earliest_finish": date(2026, 11, 4),
+                "actual_finish": date(2026, 10, 20),
+                "finish_variance_calendar_days": 5,
+                "baseline_total_float_days": 0,
+                "remaining_baseline_float_days": -3,
+                "delay_signal": "REMAINING_WORK_FORECAST_LATE",
+                "potential_project_impact": True,
+            }
+        ],
+    }
+
+    dialog = modules.ProjectDelayAnalysisDialog(report)
+
+    assert dialog.table.rowCount() == 1
+    assert dialog.table.columnCount() == 10
+    assert dialog.table.item(0, 1).text() == "جوشکاری ریل"
+    assert dialog.table.item(0, 5).text() == "5"
+    assert dialog.table.item(0, 8).text() == "پیش‌بینی تأخیر ناشی از مانده کار"
+    assert dialog.table.item(0, 9).text() == "بله"
+
+    dialog.close()
+    assert app is not None
