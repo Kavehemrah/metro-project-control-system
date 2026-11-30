@@ -345,7 +345,8 @@ CREATE TABLE IF NOT EXISTS delay_event (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(project_id) REFERENCES project(id) ON DELETE CASCADE,
-    FOREIGN KEY(affected_activity_id) REFERENCES activity(id) ON DELETE SET NULL
+    FOREIGN KEY(affected_activity_id) REFERENCES activity(id) ON DELETE SET NULL,
+    FOREIGN KEY(impact_baseline_id) REFERENCES schedule_baseline(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_delay_event_project
