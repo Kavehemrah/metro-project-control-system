@@ -85,6 +85,15 @@ class DynamicCriticalPathDialog(QDialog):
         "NOT_STARTED_OVERDUE": "عقب‌افتاده و بدون شروع",
         "BLOCKED_BY_UNKNOWN_PREDECESSOR": "مسدود / پیش‌نیاز نامشخص",
     }
+    UNCERTAINTY_LABELS = {
+        "OVERDUE_WITHOUT_ACTUAL_START": "فعالیت سررسید گذشته و فاقد شروع واقعی است",
+        "BLOCKED_BY_UNKNOWN_PREDECESSOR": "پیش‌نیاز دارای تاریخ پایان نامشخص است",
+        "UNKNOWN_PREDECESSOR": "حداقل یک پیش‌نیاز تاریخ پایان نامشخص دارد",
+        "COMPLETED_WITHOUT_ACTUAL_FINISH": "تاریخ تکمیل واقعی ثبت نشده است",
+        "ACTUAL_START_NOT_RECORDED": "پیشرفت ثبت شده اما تاریخ شروع واقعی موجود نیست",
+        "NO_PRODUCTIVITY_BASIS": "نرخ تولید برای برآورد مانده کار موجود نیست",
+        "IMPORTED_ACTUAL_WITHOUT_DATED_HISTORY": "پیشرفت تجمعی وارداتی فاقد سوابق تاریخ‌دار است",
+    }
 
     def __init__(self, result, parent=None):
         super().__init__(parent)
@@ -207,7 +216,11 @@ class DynamicCriticalPathDialog(QDialog):
                 analysis = "دارای شناوری"
             notes = []
             if row.get("uncertainty_reason"):
-                notes.append(row["uncertainty_reason"])
+                notes.append(
+                    self.UNCERTAINTY_LABELS.get(
+                        row["uncertainty_reason"], row["uncertainty_reason"]
+                    )
+                )
             if row.get("dependency_uncertain"):
                 notes.append("وابستگی به پیش‌نیاز نامطمئن")
             if row.get("dependency_violations"):
