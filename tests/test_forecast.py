@@ -36,9 +36,13 @@ def test_schedule_propagates_actual_delay_through_finish_to_start_chain(tmp_path
         """,
         [(second, first, 0), (third, second, 0)],
     )
-    conn.execute(
+    conn.executemany(
         "INSERT INTO activity_daily_actual(activity_id,actual_date,quantity,source) VALUES(?,?,?,'MANUAL')",
-        (first, "2026-10-04", 10),
+        [
+            (first, "2026-10-04", 10),
+            (second, "2026-10-07", 10),
+            (third, "2026-10-09", 10),
+        ],
     )
 
     result = calculate_schedule(conn, 1, as_of=date(2026, 10, 9))
@@ -58,7 +62,7 @@ def test_schedule_propagates_actual_delay_through_finish_to_start_chain(tmp_path
 def test_schedule_skips_registered_holiday_for_fs_zero_lag(tmp_path):
     conn = connect(tmp_path / "holiday-schedule.db")
     conn.execute("INSERT INTO project(id,name) VALUES(1,'Holiday schedule test')")
-    first = _add_activity(conn, "A", "2026-10-15", "2026-10-15", 10, 0)
+    first = _add_activity(conn, "A", "2026-10-15", "2026-10-15", 10, 10)
     second = _add_activity(conn, "B", "2026-10-16", "2026-10-18", 10, 0)
     conn.execute(
         "INSERT INTO calendar_holiday(project_id,holiday_date,title) VALUES(1,'2026-10-16','Project holiday')"

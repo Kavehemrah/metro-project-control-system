@@ -266,6 +266,26 @@ CREATE TABLE IF NOT EXISTS risk (
     FOREIGN KEY(project_id) REFERENCES project(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS risk_action (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    risk_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    responsible TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'باز',
+    completion_date TEXT,
+    followup_note TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    source TEXT DEFAULT 'MANUAL',
+    FOREIGN KEY(project_id) REFERENCES project(id) ON DELETE CASCADE,
+    FOREIGN KEY(risk_id) REFERENCES risk(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_risk_action_project_risk_due
+ON risk_action(project_id, risk_id, due_date, id);
+
 CREATE TABLE IF NOT EXISTS calendar_holiday (
     id INTEGER PRIMARY KEY,
     project_id INTEGER NOT NULL,
@@ -320,6 +340,45 @@ CREATE TABLE IF NOT EXISTS schedule_baseline_holiday (
     title TEXT NOT NULL,
     FOREIGN KEY(baseline_id) REFERENCES schedule_baseline(id) ON DELETE CASCADE,
     UNIQUE(baseline_id, holiday_date)
+);
+
+CREATE TABLE IF NOT EXISTS delay_event (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    cause_category TEXT NOT NULL,
+    responsible_party TEXT NOT NULL DEFAULT 'نامشخص',
+    affected_activity_id INTEGER,
+    start_date TEXT,
+    end_date TEXT,
+    notice_date TEXT,
+    notice_reference TEXT,
+    evidence_reference TEXT,
+    claimed_impact_days REAL NOT NULL DEFAULT 0,
+    assessed_impact_days REAL,
+    approved_eot_days REAL,
+    impact_baseline_id INTEGER,
+    impact_mode TEXT NOT NULL DEFAULT 'DURATION_EXTENSION',
+    status TEXT NOT NULL DEFAULT 'باز',
+    assessment_notes TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES project(id) ON DELETE CASCADE,
+    FOREIGN KEY(affected_activity_id) REFERENCES activity(id) ON DELETE SET NULL,
+    FOREIGN KEY(impact_baseline_id) REFERENCES schedule_baseline(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_delay_event_project
+ON delay_event(project_id, start_date, id);
+
+CREATE TABLE IF NOT EXISTS delay_event_history (
+    id INTEGER PRIMARY KEY,
+    event_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(event_id) REFERENCES delay_event(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS discrepancy (
@@ -380,6 +439,21 @@ def _add_missing_columns(conn):
                 conn.execute(
                     "UPDATE activity SET source='EXCEL' WHERE row_no IS NOT NULL"
                 )
+
+    delay_event_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(delay_event)").fetchall()
+    }
+    if "impact_baseline_id" not in delay_event_columns:
+        conn.execute(
+            "ALTER TABLE delay_event ADD COLUMN impact_baseline_id INTEGER "
+            "REFERENCES schedule_baseline(id) ON DELETE SET NULL"
+        )
+    if "impact_mode" not in delay_event_columns:
+        conn.execute(
+            "ALTER TABLE delay_event ADD COLUMN impact_mode TEXT NOT NULL "
+            "DEFAULT 'DURATION_EXTENSION'"
+        )
 
     finance_columns = {
         row["name"]
@@ -510,6 +584,40 @@ def connect(db_path: str | Path | None = None):
     _migrate_physical_progress_identity(conn)
     conn.commit()
     return conn
+
+
+
+def get_active_project_id(conn=None) -> int:
+    """
+    Return the only project configured in this single-project application.
+
+    When no connection is supplied, this function opens and closes its own
+    database connection. Multiple projects are rejected rather than silently
+    selecting an arbitrary project.
+    """
+    owns_connection = conn is None
+    if conn is None:
+        conn = connect()
+
+    try:
+        projects = conn.execute(
+            "SELECT id FROM project ORDER BY id"
+        ).fetchall()
+        if not projects:
+            raise RuntimeError(
+                "پروژه‌ای در دیتابیس تعریف نشده است؛ ابتدا داده پایه پروژه را وارد کنید."
+            )
+        if len(projects) != 1:
+            raise RuntimeError(
+                "این نسخه فقط از یک پروژه پشتیبانی می‌کند؛ "
+                f"تعداد پروژه‌های موجود در دیتابیس: {len(projects)}"
+            )
+
+        project_id = projects[0]["id"] if isinstance(projects[0], sqlite3.Row) else projects[0][0]
+        return int(project_id)
+    finally:
+        if owns_connection:
+            conn.close()
 
 
 def seed():
