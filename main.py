@@ -137,6 +137,7 @@ class MainWindow(QMainWindow):
         self.progress_page.open_workspace(activity_id=int(activity_id))
 
     def open_risk_action_from_dashboard(self, risk_id, action_id):
+        """Route the dashboard shortcut to the exact risk and corrective action."""
         self.navigate_to_page(8)
         self.risk_page.open_corrective_action(
             risk_id=int(risk_id),
