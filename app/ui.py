@@ -338,10 +338,26 @@ class Dashboard(QWidget):
         )
         root.addLayout(actual_cards)
 
+        workflow_toggle = QPushButton("نمایش راهنمای گردش کار")
+        workflow_toggle.setObjectName("workflowGuideToggle")
+        workflow_toggle.setCheckable(True)
+        workflow_toggle.setChecked(False)
+        workflow_toggle.setToolTip("نمایش یا پنهان‌کردن توضیح مراحل گردش کار پروژه")
         workflow_frame = QFrame()
+        workflow_frame.setObjectName("workflowGuidePanel")
+        workflow_frame.setVisible(False)
         workflow_frame.setStyleSheet(
             "QFrame{background:#F3F7F9;border:1px solid #D8E4E9;border-radius:8px;}"
         )
+        workflow_toggle.toggled.connect(
+            lambda expanded: (
+                workflow_frame.setVisible(expanded),
+                workflow_toggle.setText(
+                    "بستن راهنمای گردش کار" if expanded else "نمایش راهنمای گردش کار"
+                ),
+            )
+        )
+        root.addWidget(workflow_toggle)
         workflow_layout = QVBoxLayout(workflow_frame)
         workflow_layout.setContentsMargins(16, 12, 16, 12)
         workflow_layout.setSpacing(6)
