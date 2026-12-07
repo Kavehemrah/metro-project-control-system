@@ -3652,6 +3652,18 @@ class ResourcePage(RecordPage):
         return values
 
 
+RISK_FIELDS = [
+    ("category", "دسته", "text", {}),
+    ("title", "شرح ریسک", "text", {}),
+    ("consequence", "پیامد", "text", {}),
+    ("existing_controls", "کنترل‌های موجود", "text", {}),
+    ("probability", "احتمال (۱ تا ۵)", "integer", {"minimum": 1, "maximum": 5}),
+    ("impact", "اثر (۱ تا ۵)", "integer", {"minimum": 1, "maximum": 5}),
+    ("control", "ضریب کنترل (۱ تا ۵)", "integer", {"minimum": 1, "maximum": 5}),
+    ("action", "اقدام اصلاحی پیشنهادی", "text", {}),
+]
+
+
 RISK_ACTION_STATUSES = ["باز", "در حال انجام", "انجام‌شده", "متوقف"]
 
 RISK_ACTION_FIELDS = [
