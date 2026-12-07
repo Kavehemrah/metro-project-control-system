@@ -140,3 +140,40 @@ def test_settings_page_distinguishes_excel_import_backup_and_restore_actions():
     assert "QPushButton#dangerAction" in page.styleSheet()
     page.close()
     assert app is not None
+
+
+def test_dashboard_workflow_guide_is_collapsed_until_requested(monkeypatch, tmp_path):
+    app = QApplication.instance() or QApplication([])
+    db_path = tmp_path / "dashboard-workflow-guide.db"
+    conn = db_connect(db_path)
+    conn.execute(
+        "INSERT INTO project(id,name,contract_value,period_label) "
+        "VALUES(1,'Dashboard workflow guide',100000,'مهر 1405')"
+    )
+    conn.execute(
+        "INSERT INTO kpi(project_id,physical_progress,revenue,cost,balance,revenue_progress) "
+        "VALUES(1,0,1000,600,400,0)"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(ui, "connect", lambda: db_connect(db_path))
+    page = ui.Dashboard(project_id=1)
+    guide = page.findChild(QFrame, "workflowGuidePanel")
+    toggle = page.findChild(QPushButton, "workflowGuideToggle")
+
+    assert guide is not None
+    assert toggle is not None
+    assert guide.isHidden()
+    assert toggle.text() == "نمایش راهنمای گردش کار"
+
+    toggle.click()
+    assert not guide.isHidden()
+    assert toggle.text() == "بستن راهنمای گردش کار"
+
+    toggle.click()
+    assert guide.isHidden()
+    assert toggle.text() == "نمایش راهنمای گردش کار"
+
+    page.close()
+    assert app is not None
