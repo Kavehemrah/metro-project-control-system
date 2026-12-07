@@ -3773,6 +3773,42 @@ class RiskPage(RecordPage):
             return None
         return self.risk_action_records[row]
 
+    def open_corrective_action(self, risk_id, action_id):
+        """Select a risk and its corrective action from a dashboard shortcut."""
+        self.refresh()
+        risk_row = next(
+            (
+                index
+                for index, record in enumerate(self.records)
+                if int(record["id"]) == int(risk_id)
+            ),
+            None,
+        )
+        if risk_row is None:
+            return False
+
+        self.table.setCurrentCell(risk_row, 0)
+        self.table.selectRow(risk_row)
+        self.refresh_risk_actions()
+
+        action_row = next(
+            (
+                index
+                for index, record in enumerate(self.risk_action_records)
+                if int(record["id"]) == int(action_id)
+            ),
+            None,
+        )
+        if action_row is None:
+            return False
+
+        self.action_table.setCurrentCell(action_row, 0)
+        self.action_table.selectRow(action_row)
+        item = self.action_table.item(action_row, 0)
+        if item is not None:
+            self.action_table.scrollToItem(item)
+        return True
+
     def _action_dialog(self, title, initial=None):
         dialog = RecordDialog(title, RISK_ACTION_FIELDS, initial, self)
         if dialog.exec() != QDialog.Accepted:
