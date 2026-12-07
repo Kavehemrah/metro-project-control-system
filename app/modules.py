@@ -3760,7 +3760,10 @@ class RiskPage(RecordPage):
 
     def _on_risk_current_cell_changed(self, current_row, *_args):
         if 0 <= current_row < len(self.records):
-            self._dashboard_selected_risk_id = int(self.records[current_row]["id"])
+            selected_risk_id = int(self.records[current_row]["id"])
+            if self._dashboard_selected_risk_id != selected_risk_id:
+                self._dashboard_selected_action_id = None
+            self._dashboard_selected_risk_id = selected_risk_id
         else:
             self._dashboard_selected_risk_id = None
             self._dashboard_selected_action_id = None
