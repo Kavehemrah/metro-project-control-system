@@ -1,3 +1,5 @@
+from datetime import date
+
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QBrush
 from PySide6.QtWidgets import (
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 from .db import connect, get_active_project_id
 from .services.control import critical_activities, project_progress_summary
+from .services.dates import format_date
 from .theme import ACCENT, BG as THEME_BG, MUTED as THEME_MUTED, NAV, TEXT as THEME_TEXT, font_family
 
 NAVY = NAV
@@ -125,7 +128,7 @@ class MiniChart(QWidget):
 
 
 class Dashboard(QWidget):
-    def __init__(self, project_id=None, on_navigate=None, on_open_activity=None):
+    def __init__(self, project_id=None, on_navigate=None, on_open_activity=None, on_open_risk_action=None):
         super().__init__()
         if project_id is None:
             conn = connect()
@@ -137,6 +140,7 @@ class Dashboard(QWidget):
             self.project_id = int(project_id)
         self.on_navigate = on_navigate
         self.on_open_activity = on_open_activity
+        self.on_open_risk_action = on_open_risk_action
         self.setLayoutDirection(Qt.RightToLeft)
         page_layout = QVBoxLayout(self)
         page_layout.setContentsMargins(0, 0, 0, 0)
@@ -195,6 +199,37 @@ class Dashboard(QWidget):
             """,
             (self.project_id,),
         ).fetchone()
+        as_of = date.today().isoformat()
+        overdue_actions_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM risk_action
+            WHERE project_id=? AND status<>'انجام‌شده' AND due_date<?
+            """,
+            (self.project_id, as_of),
+        ).fetchone()[0]
+        overdue_actions = conn.execute(
+            """
+            SELECT
+                action.id AS action_id,
+                action.risk_id,
+                action.title AS action_title,
+                action.responsible,
+                action.due_date,
+                action.status,
+                risk.title AS risk_title,
+                risk.score AS risk_score
+            FROM risk_action AS action
+            JOIN risk ON risk.id=action.risk_id
+                   AND risk.project_id=action.project_id
+            WHERE action.project_id=?
+              AND action.status<>'انجام‌شده'
+              AND action.due_date<?
+            ORDER BY action.due_date, risk.score DESC, action.id
+            LIMIT 8
+            """,
+            (self.project_id, as_of),
+        ).fetchall()
         conn.close()
 
         reference_progress = float(kpi["physical_progress"] or 0) if kpi else 0.0
@@ -400,6 +435,79 @@ class Dashboard(QWidget):
         activity_layout.addWidget(activity_table)
         root.addWidget(activity_frame)
 
+        overdue_frame = QFrame()
+        overdue_frame.setStyleSheet(
+            "background:white;border:1px solid #E4EAF0;border-radius:8px;"
+        )
+        overdue_layout = QVBoxLayout(overdue_frame)
+        overdue_heading = QLabel(
+            f"اقدامات اصلاحی معوق  |  {overdue_actions_count} مورد"
+        )
+        overdue_heading.setStyleSheet(
+            f"font-size:15px;font-weight:700;color:{RED if overdue_actions_count else TEXT};"
+        )
+        overdue_layout.addWidget(overdue_heading)
+        if self.on_open_risk_action is not None:
+            overdue_hint = QLabel(
+                "برای رفتن به همان ریسک و اقدام، روی ردیف موردنظر دوبار کلیک کن."
+            )
+            overdue_hint.setStyleSheet(f"color:{MUTED};font-size:10px;")
+            overdue_layout.addWidget(overdue_hint)
+
+        self.overdue_actions_table = QTableWidget()
+        self.overdue_actions_table.setColumnCount(5)
+        self.overdue_actions_table.setHorizontalHeaderLabels(
+            ["ریسک", "اقدام اصلاحی", "مسئول", "مهلت", "وضعیت"]
+        )
+        self.overdue_actions_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeToContents
+        )
+        self.overdue_actions_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.Stretch
+        )
+        self.overdue_actions_table.verticalHeader().setVisible(False)
+        self.overdue_actions_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.overdue_actions_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.overdue_actions_table.setAlternatingRowColors(True)
+        self.overdue_actions_table.setShowGrid(False)
+        self.overdue_actions_table.setWordWrap(False)
+        self.overdue_actions_table.verticalHeader().setDefaultSectionSize(36)
+        self.overdue_actions_table.setMinimumHeight(150)
+        self.overdue_actions_table.cellDoubleClicked.connect(
+            self._open_overdue_risk_action
+        )
+        self.overdue_actions_table.setRowCount(max(1, len(overdue_actions)))
+        if not overdue_actions:
+            empty_actions = QTableWidgetItem("اقدام اصلاحی معوقی ثبت نشده است")
+            self.overdue_actions_table.setItem(0, 0, empty_actions)
+            self.overdue_actions_table.setSpan(0, 0, 1, 5)
+        else:
+            for row, action in enumerate(overdue_actions):
+                values = [
+                    action["risk_title"],
+                    action["action_title"],
+                    action["responsible"],
+                    format_date(action["due_date"]),
+                    f"{action['status']} — معوق",
+                ]
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(str(value or ""))
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if column == 0:
+                        item.setData(Qt.UserRole, int(action["action_id"]))
+                        item.setData(Qt.UserRole + 1, int(action["risk_id"]))
+                    if column == 4:
+                        item.setForeground(QColor(RED))
+                    self.overdue_actions_table.setItem(row, column, item)
+        overdue_layout.addWidget(self.overdue_actions_table)
+        if overdue_actions_count > len(overdue_actions):
+            more_label = QLabel(
+                f"نمایش {len(overdue_actions)} مورد از {overdue_actions_count} اقدام معوق"
+            )
+            more_label.setStyleSheet(f"color:{MUTED};font-size:10px;")
+            overdue_layout.addWidget(more_label)
+        root.addWidget(overdue_frame)
+
         lower = QHBoxLayout()
         lower.setSpacing(14)
 
@@ -482,3 +590,14 @@ class Dashboard(QWidget):
         activity_id = first_cell.data(Qt.UserRole) if first_cell is not None else None
         if activity_id is not None:
             self.on_open_activity(int(activity_id))
+
+    def _open_overdue_risk_action(self, row, _column):
+        if self.on_open_risk_action is None or row < 0:
+            return
+        first_cell = self.overdue_actions_table.item(row, 0)
+        if first_cell is None:
+            return
+        action_id = first_cell.data(Qt.UserRole)
+        risk_id = first_cell.data(Qt.UserRole + 1)
+        if action_id is not None and risk_id is not None:
+            self.on_open_risk_action(int(risk_id), int(action_id))
