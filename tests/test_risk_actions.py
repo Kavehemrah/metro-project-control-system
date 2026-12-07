@@ -6,6 +6,11 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 import app.modules as modules
 from app.db import connect as db_connect
+from datetime import date, timedelta
+
+from PySide6.QtCore import Qt
+
+import app.ui as dashboard_ui
 
 
 def _make_risk_database(path):
@@ -151,6 +156,138 @@ def test_corrective_actions_are_filtered_by_selected_risk_and_project(
     assert page._selected_risk_id() == second_risk
     assert page.action_table.rowCount() == 1
     assert page.action_table.item(0, 0).text() == "اقدام دوم"
+
+    page.close()
+    assert app is not None
+
+
+def test_dashboard_lists_only_overdue_open_actions_and_dispatches_selection(
+    monkeypatch, tmp_path
+):
+    app = QApplication.instance() or QApplication([])
+    db_path = tmp_path / "dashboard-overdue-risk-actions.db"
+    conn = db_connect(db_path)
+    conn.execute(
+        "INSERT INTO project(id,name,contract_value,period_label) "
+        "VALUES(1,'Dashboard overdue actions',100000,'آذر 1405')"
+    )
+    conn.execute(
+        "INSERT INTO project(id,name,contract_value,period_label) "
+        "VALUES(2,'Other project',100000,'آذر 1405')"
+    )
+    conn.execute(
+        "INSERT INTO kpi(project_id,physical_progress,revenue,cost,balance,revenue_progress) "
+        "VALUES(1,0,1000,600,400,0)"
+    )
+    risk_id = conn.execute(
+        "INSERT INTO risk(project_id,title,score) VALUES(1,'تأخیر تأمین ریل',80)"
+    ).lastrowid
+    other_risk_id = conn.execute(
+        "INSERT INTO risk(project_id,title,score) VALUES(2,'ریسک پروژه دیگر',90)"
+    ).lastrowid
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    overdue_id = conn.execute(
+        """
+        INSERT INTO risk_action(
+            project_id,risk_id,title,responsible,due_date,status
+        ) VALUES(1,?,'پیگیری برنامه حمل','مدیر تدارکات',?,'در حال انجام')
+        """,
+        (risk_id, yesterday),
+    ).lastrowid
+    conn.execute(
+        """
+        INSERT INTO risk_action(
+            project_id,risk_id,title,responsible,due_date,status
+        ) VALUES(1,?,'اقدام تکمیل‌شده','سرپرست کارگاه',?,'انجام‌شده')
+        """,
+        (risk_id, yesterday),
+    )
+    conn.execute(
+        """
+        INSERT INTO risk_action(
+            project_id,risk_id,title,responsible,due_date,status
+        ) VALUES(1,?,'اقدام آینده','سرپرست کارگاه',?,'باز')
+        """,
+        (risk_id, tomorrow),
+    )
+    conn.execute(
+        """
+        INSERT INTO risk_action(
+            project_id,risk_id,title,responsible,due_date,status
+        ) VALUES(2,?,'اقدام پروژه دیگر','مسئول دیگر',?,'باز')
+        """,
+        (other_risk_id, yesterday),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(dashboard_ui, "connect", lambda: db_connect(db_path))
+    opened = []
+    page = dashboard_ui.Dashboard(
+        project_id=1,
+        on_open_risk_action=lambda selected_risk, selected_action: opened.append(
+            (selected_risk, selected_action)
+        ),
+    )
+
+    assert page.overdue_actions_table.rowCount() == 1
+    assert page.overdue_actions_table.item(0, 0).text() == "تأخیر تأمین ریل"
+    assert page.overdue_actions_table.item(0, 1).text() == "پیگیری برنامه حمل"
+    assert page.overdue_actions_table.item(0, 2).text() == "مدیر تدارکات"
+    assert page.overdue_actions_table.item(0, 4).text() == "در حال انجام — معوق"
+    first_cell = page.overdue_actions_table.item(0, 0)
+    assert first_cell.data(Qt.UserRole) == overdue_id
+    assert first_cell.data(Qt.UserRole + 1) == risk_id
+
+    page.overdue_actions_table.cellDoubleClicked.emit(0, 1)
+    assert opened == [(risk_id, overdue_id)]
+
+    page.close()
+    assert app is not None
+
+
+def test_risk_page_opens_the_risk_and_corrective_action_selected_from_dashboard(
+    monkeypatch, tmp_path
+):
+    app = QApplication.instance() or QApplication([])
+    db_path = tmp_path / "risk-page-dashboard-selection.db"
+    conn = db_connect(db_path)
+    conn.execute("INSERT INTO project(id,name) VALUES(1,'Risk selection test')")
+    first_risk = conn.execute(
+        "INSERT INTO risk(project_id,title,score) VALUES(1,'ریسک اول',90)"
+    ).lastrowid
+    target_risk = conn.execute(
+        "INSERT INTO risk(project_id,title,score) VALUES(1,'ریسک دوم',60)"
+    ).lastrowid
+    conn.execute(
+        """
+        INSERT INTO risk_action(
+            project_id,risk_id,title,responsible,due_date,status
+        ) VALUES(1,?,'اقدام غیرهدف','مسئول ۱','2026-12-10','باز')
+        """,
+        (first_risk,),
+    )
+    target_action = conn.execute(
+        """
+        INSERT INTO risk_action(
+            project_id,risk_id,title,responsible,due_date,status
+        ) VALUES(1,?,'اقدام هدف','مسئول ۲','2026-12-11','باز')
+        """,
+        (target_risk,),
+    ).lastrowid
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(modules, "connect", lambda: db_connect(db_path))
+    page = modules.RiskPage(project_id=1)
+
+    assert page.open_corrective_action(target_risk, target_action) is True
+    assert page._selected_risk_id() == target_risk
+    selected_action = page._selected_action()
+    assert selected_action["id"] == target_action
+    assert page.action_table.currentRow() == 0
+    assert page.action_table.item(0, 0).text() == "اقدام هدف"
 
     page.close()
     assert app is not None
