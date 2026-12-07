@@ -3802,8 +3802,16 @@ class RiskPage(RecordPage):
         if target_action is None:
             return False
 
-        self.table.setCurrentCell(risk_row, 0)
-        self.table.selectRow(risk_row)
+        # Suppress the currentCellChanged callback while changing the parent
+        # selection. It refreshes the child table during the selection transition
+        # and can leave the child view out of sync with the requested risk.
+        was_blocked = self.table.blockSignals(True)
+        try:
+            self.table.setCurrentCell(risk_row, 0)
+            self.table.selectRow(risk_row)
+        finally:
+            self.table.blockSignals(was_blocked)
+        # Rebuild the child table exactly once, after the parent selection settles.
         self.refresh_risk_actions()
 
         # Resolve the visible row by its stored database ID, not by list position.
