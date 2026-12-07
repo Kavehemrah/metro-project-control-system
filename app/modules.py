@@ -3738,9 +3738,9 @@ class RiskPage(RecordPage):
         self.layout().addWidget(self.action_table, 1)
 
         self.risk_action_records = []
-        self.table.currentCellChanged.connect(
-            lambda *_args: self.refresh_risk_actions()
-        )
+        self._dashboard_selected_risk_id = None
+        self._dashboard_selected_action_id = None
+        self.table.currentCellChanged.connect(self._on_risk_current_cell_changed)
         self.add_action_button.clicked.connect(self.add_corrective_action)
         self.edit_action_button.clicked.connect(self.edit_corrective_action)
         self.delete_action_button.clicked.connect(self.delete_corrective_action)
@@ -3758,20 +3758,39 @@ class RiskPage(RecordPage):
     def records_changed(self):
         self.refresh_risk_actions()
 
+    def _on_risk_current_cell_changed(self, current_row, *_args):
+        if 0 <= current_row < len(self.records):
+            self._dashboard_selected_risk_id = int(self.records[current_row]["id"])
+        else:
+            self._dashboard_selected_risk_id = None
+            self._dashboard_selected_action_id = None
+        self.refresh_risk_actions()
+
     def _selected_risk_id(self):
         row = self.table.currentRow()
-        if row < 0 or row >= len(self.records):
-            return None
-        return int(self.records[row]["id"])
+        if 0 <= row < len(self.records):
+            return int(self.records[row]["id"])
+        if self._dashboard_selected_risk_id is not None:
+            return int(self._dashboard_selected_risk_id)
+        return None
 
     def _selected_action(self):
         row = self.action_table.currentRow()
-        if row < 0 or row >= len(self.risk_action_records):
-            QMessageBox.information(
-                self, "انتخاب اقدام", "ابتدا یک اقدام اصلاحی را از فهرست انتخاب کن."
+        if 0 <= row < len(self.risk_action_records):
+            return self.risk_action_records[row]
+        if self._dashboard_selected_action_id is not None:
+            return next(
+                (
+                    record
+                    for record in self.risk_action_records
+                    if int(record["id"]) == int(self._dashboard_selected_action_id)
+                ),
+                None,
             )
-            return None
-        return self.risk_action_records[row]
+        QMessageBox.information(
+            self, "انتخاب اقدام", "ابتدا یک اقدام اصلاحی را از فهرست انتخاب کن."
+        )
+        return None
 
     def open_corrective_action(self, risk_id, action_id):
         """Select a risk and its corrective action from a dashboard shortcut."""
@@ -3785,11 +3804,7 @@ class RiskPage(RecordPage):
             None,
         )
         if risk_row is None:
-            raise RuntimeError(
-                "Dashboard selection diagnostic: risk not found; "
-                f"requested={risk_id}, project={self.project_id}, "
-                f"loaded_risks={[int(record['id']) for record in self.records]}"
-            )
+            return False
 
         # Validate that the requested action belongs to this project and risk.
         conn = connect()
@@ -3804,25 +3819,21 @@ class RiskPage(RecordPage):
         finally:
             conn.close()
         if target_action is None:
-            raise RuntimeError(
-                "Dashboard selection diagnostic: action not found in database; "
-                f"requested_action={action_id}, requested_risk={risk_id}, "
-                f"project={self.project_id}"
-            )
+            return False
 
-        # Suppress the currentCellChanged callback while changing the parent
-        # selection. It refreshes the child table during the selection transition
-        # and can leave the child view out of sync with the requested risk.
-        was_blocked = self.table.blockSignals(True)
-        try:
-            self.table.setCurrentCell(risk_row, 0)
+        # Keep the requested context explicitly. This also supports dashboard
+        # navigation before the page has been shown and its table has focus.
+        self._dashboard_selected_risk_id = int(risk_id)
+        self._dashboard_selected_action_id = int(action_id)
+
+        item = self.table.item(risk_row, 0)
+        if item is not None:
+            self.table.setCurrentItem(item)
             self.table.selectRow(risk_row)
-        finally:
-            self.table.blockSignals(was_blocked)
-        # Rebuild the child table exactly once, after the parent selection settles.
-        self.refresh_risk_actions()
+        else:
+            self.table.setCurrentCell(risk_row, 0)
 
-        # Resolve the visible row by its stored database ID, not by list position.
+        self.refresh_risk_actions()
         action_row = next(
             (
                 row
@@ -3834,32 +3845,16 @@ class RiskPage(RecordPage):
             None,
         )
         if action_row is None:
-            # Refresh once more in case a selection-change signal rebuilt the table.
-            self.refresh_risk_actions()
-            action_row = next(
-                (
-                    row
-                    for row in range(self.action_table.rowCount())
-                    if self.action_table.item(row, 0) is not None
-                    and int(self.action_table.item(row, 0).data(Qt.UserRole) or 0)
-                    == int(action_id)
-                ),
-                None,
-            )
-        if action_row is None:
-            raise RuntimeError(
-                "Dashboard selection diagnostic: action absent from visible table; "
-                f"requested_action={action_id}, selected_risk={self._selected_risk_id()}, "
-                f"record_ids={[int(record['id']) for record in self.risk_action_records]}, "
-                f"table_rows={self.action_table.rowCount()}, "
-                f"cell_ids={[self.action_table.item(row, 0).data(Qt.UserRole) if self.action_table.item(row, 0) else None for row in range(self.action_table.rowCount())]}"
-            )
+            self._dashboard_selected_action_id = None
+            return False
 
-        self.action_table.setCurrentCell(action_row, 0)
-        self.action_table.selectRow(action_row)
-        item = self.action_table.item(action_row, 0)
-        if item is not None:
-            self.action_table.scrollToItem(item)
+        action_item = self.action_table.item(action_row, 0)
+        if action_item is not None:
+            self.action_table.setCurrentItem(action_item)
+            self.action_table.selectRow(action_row)
+            self.action_table.scrollToItem(action_item)
+        else:
+            self.action_table.setCurrentCell(action_row, 0)
         return True
 
     def _action_dialog(self, title, initial=None):
