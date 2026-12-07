@@ -62,7 +62,7 @@ def test_dashboard_quick_actions_navigate_to_the_expected_pages(monkeypatch, tmp
 
     buttons = {
         button.text(): button
-        for button in page.findChildren(QPushButton)
+        for button in page.findChildren(QPushButton, "dashboardQuickAction")
     }
     expected = {
         "برنامه اجرایی": 1,
