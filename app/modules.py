@@ -3829,8 +3829,18 @@ class RiskPage(RecordPage):
                 f"risk {risk_id} in project {self.project_id}"
             )
 
-        # The table may be hidden when the dashboard dispatches navigation.
-        # Set the selected record context directly, then populate its child view.
+        # Select the parent risk first. Changing its current row refreshes the
+        # child action table, so this must happen before resolving the action row.
+        risk_item = self.table.item(risk_row, 0)
+        if risk_item is None:
+            raise RuntimeError(
+                f"Dashboard selection: risk row {risk_row} has no visible item"
+            )
+        self.table.setCurrentItem(risk_item)
+        self.table.selectRow(risk_row)
+
+        # Keep the dashboard target explicit as well, including while the page
+        # is hidden and the table's selection signal may not have been delivered.
         self._dashboard_selected_risk_id = int(risk_id)
         self._dashboard_selected_action_id = int(action_id)
         self.refresh_risk_actions()
@@ -3850,8 +3860,6 @@ class RiskPage(RecordPage):
                 f"actions={[int(row['id']) for row in self.risk_action_records]}"
             )
 
-        # Use the database record index, not the current widget row, to resolve
-        # the visible row. QTableWidget may not have a current row before show().
         action_item = self.action_table.item(action_row, 0)
         if action_item is None:
             raise RuntimeError(
@@ -3860,11 +3868,6 @@ class RiskPage(RecordPage):
         self.action_table.setCurrentItem(action_item)
         self.action_table.selectRow(action_row)
         self.action_table.scrollToItem(action_item)
-
-        risk_item = self.table.item(risk_row, 0)
-        if risk_item is not None:
-            self.table.setCurrentItem(risk_item)
-            self.table.selectRow(risk_row)
         return True
 
     def _action_dialog(self, title, initial=None):
