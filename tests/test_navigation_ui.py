@@ -3,9 +3,10 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QListWidget, QPushButton
+from PySide6.QtWidgets import QApplication, QFrame, QListWidget, QPushButton
 
 import main
+import app.modules as modules
 import app.ui as ui
 from app.db import connect as db_connect
 
@@ -112,5 +113,30 @@ def test_dashboard_critical_activity_opens_its_activity_workspace(monkeypatch, t
     page.activity_table.cellDoubleClicked.emit(0, 1)
     assert opened_activities == [activity_id]
 
+    page.close()
+    assert app is not None
+
+
+
+def test_settings_page_distinguishes_excel_import_backup_and_restore_actions():
+    app = QApplication.instance() or QApplication([])
+    page = modules.SettingsPage(lambda: None)
+
+    assert page.findChild(QFrame, "excelImportCard") is not None
+    assert page.findChild(QFrame, "backupCard") is not None
+    assert page.findChild(QFrame, "restoreCard") is not None
+
+    import_button = page.findChild(QPushButton, "primaryAction")
+    backup_button = page.findChild(QPushButton, "secondaryAction")
+    restore_button = page.findChild(QPushButton, "dangerAction")
+
+    assert import_button is not None
+    assert import_button.text() == "انتخاب و ورود فایل Excel"
+    assert backup_button is not None
+    assert backup_button.text() == "تهیه نسخه پشتیبان از دیتابیس"
+    assert restore_button is not None
+    assert restore_button.text() == "انتخاب فایل و بازیابی"
+
+    assert "QPushButton#dangerAction" in page.styleSheet()
     page.close()
     assert app is not None
