@@ -3785,7 +3785,11 @@ class RiskPage(RecordPage):
             None,
         )
         if risk_row is None:
-            return False
+            raise RuntimeError(
+                "Dashboard selection diagnostic: risk not found; "
+                f"requested={risk_id}, project={self.project_id}, "
+                f"loaded_risks={[int(record['id']) for record in self.records]}"
+            )
 
         # Validate that the requested action belongs to this project and risk.
         conn = connect()
@@ -3800,7 +3804,11 @@ class RiskPage(RecordPage):
         finally:
             conn.close()
         if target_action is None:
-            return False
+            raise RuntimeError(
+                "Dashboard selection diagnostic: action not found in database; "
+                f"requested_action={action_id}, requested_risk={risk_id}, "
+                f"project={self.project_id}"
+            )
 
         # Suppress the currentCellChanged callback while changing the parent
         # selection. It refreshes the child table during the selection transition
@@ -3839,7 +3847,13 @@ class RiskPage(RecordPage):
                 None,
             )
         if action_row is None:
-            return False
+            raise RuntimeError(
+                "Dashboard selection diagnostic: action absent from visible table; "
+                f"requested_action={action_id}, selected_risk={self._selected_risk_id()}, "
+                f"record_ids={[int(record['id']) for record in self.risk_action_records]}, "
+                f"table_rows={self.action_table.rowCount()}, "
+                f"cell_ids={[self.action_table.item(row, 0).data(Qt.UserRole) if self.action_table.item(row, 0) else None for row in range(self.action_table.rowCount())]}"
+            )
 
         self.action_table.setCurrentCell(action_row, 0)
         self.action_table.selectRow(action_row)
