@@ -3787,18 +3787,49 @@ class RiskPage(RecordPage):
         if risk_row is None:
             return False
 
+        # Validate that the requested action belongs to this project and risk.
+        conn = connect()
+        try:
+            target_action = conn.execute(
+                """
+                SELECT id FROM risk_action
+                WHERE id=? AND project_id=? AND risk_id=?
+                """,
+                (int(action_id), self.project_id, int(risk_id)),
+            ).fetchone()
+        finally:
+            conn.close()
+        if target_action is None:
+            return False
+
         self.table.setCurrentCell(risk_row, 0)
         self.table.selectRow(risk_row)
         self.refresh_risk_actions()
 
+        # Resolve the visible row by its stored database ID, not by list position.
         action_row = next(
             (
-                index
-                for index, record in enumerate(self.risk_action_records)
-                if int(record["id"]) == int(action_id)
+                row
+                for row in range(self.action_table.rowCount())
+                if self.action_table.item(row, 0) is not None
+                and int(self.action_table.item(row, 0).data(Qt.UserRole) or 0)
+                == int(action_id)
             ),
             None,
         )
+        if action_row is None:
+            # Refresh once more in case a selection-change signal rebuilt the table.
+            self.refresh_risk_actions()
+            action_row = next(
+                (
+                    row
+                    for row in range(self.action_table.rowCount())
+                    if self.action_table.item(row, 0) is not None
+                    and int(self.action_table.item(row, 0).data(Qt.UserRole) or 0)
+                    == int(action_id)
+                ),
+                None,
+            )
         if action_row is None:
             return False
 
