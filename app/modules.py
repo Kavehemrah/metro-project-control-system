@@ -3770,11 +3770,14 @@ class RiskPage(RecordPage):
         self.refresh_risk_actions()
 
     def _selected_risk_id(self):
+        # The stored context is updated by the table's selection-change handler.
+        # It must take precedence because a hidden table can retain a stale
+        # currentRow while a dashboard shortcut selects another risk.
+        if self._dashboard_selected_risk_id is not None:
+            return int(self._dashboard_selected_risk_id)
         row = self.table.currentRow()
         if 0 <= row < len(self.records):
             return int(self.records[row]["id"])
-        if self._dashboard_selected_risk_id is not None:
-            return int(self._dashboard_selected_risk_id)
         return None
 
     def _selected_action(self):
