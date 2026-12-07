@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -5255,49 +5256,196 @@ class SettingsPage(QWidget):
         super().__init__()
         self.imported_callback = imported_callback
         self.setLayoutDirection(Qt.RightToLeft)
+        self.setStyleSheet(
+            """
+            QFrame#excelImportCard, QFrame#backupCard, QFrame#restoreCard {
+                background: #FFFFFF;
+                border: 1px solid #DDE6E2;
+                border-radius: 10px;
+            }
+            QFrame#excelImportCard {
+                border-right: 4px solid #138A72;
+            }
+            QFrame#restoreCard {
+                background: #FFFBFA;
+                border-color: #EAD5D1;
+            }
+            QLabel#settingsTitle {
+                color: #20332F;
+                font-size: 21px;
+                font-weight: 700;
+            }
+            QLabel#settingsDescription, QLabel#settingsCardDescription {
+                color: #71817C;
+            }
+            QLabel#settingsCardTitle, QLabel#settingsSectionTitle {
+                color: #20332F;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            QLabel#settingsSectionHint {
+                color: #71817C;
+                font-size: 9pt;
+            }
+            QPushButton#primaryAction {
+                background: #138A72;
+                color: white;
+                border: 1px solid #138A72;
+                border-radius: 7px;
+                padding: 9px 16px;
+                min-height: 24px;
+                font-weight: 700;
+            }
+            QPushButton#primaryAction:hover {
+                background: #0F755F;
+                border-color: #0F755F;
+            }
+            QPushButton#secondaryAction {
+                background: #F2F7F5;
+                color: #245247;
+                border: 1px solid #C9DCD4;
+                border-radius: 7px;
+                padding: 8px 14px;
+                min-height: 22px;
+            }
+            QPushButton#secondaryAction:hover {
+                background: #E5F0EB;
+            }
+            QPushButton#dangerAction {
+                background: #FFF1EF;
+                color: #A33C35;
+                border: 1px solid #E7C3BE;
+                border-radius: 7px;
+                padding: 8px 14px;
+                min-height: 22px;
+                font-weight: 700;
+            }
+            QPushButton#dangerAction:hover {
+                background: #FCE5E1;
+            }
+            """
+        )
+
         layout = QVBoxLayout(self)
-        title = QLabel("تنظیمات و ورود اطلاعات")
-        title.setStyleSheet(f"font-size:21px;font-weight:700;color:{TEXT};")
+        layout.setContentsMargins(26, 22, 26, 24)
+        layout.setSpacing(14)
+
+        title = QLabel("مدیریت داده‌ها و پشتیبان‌گیری")
+        title.setObjectName("settingsTitle")
         layout.addWidget(title)
+
         description = QLabel(
-            "داده‌های Excel با فایل جدید بروزرسانی می‌شوند؛ اطلاعاتی که در نرم‌افزار دستی ثبت یا ویرایش شده‌اند حفظ می‌شوند."
+            "ورود اطلاعات پروژه، تهیه نسخه پشتیبان و بازیابی امن دیتابیس از این بخش انجام می‌شود."
         )
-        description.setStyleSheet(f"color:{MUTED};")
+        description.setObjectName("settingsDescription")
+        description.setWordWrap(True)
         layout.addWidget(description)
-        note = QLabel(
-            "ورود فایل Excel از شیت‌های اصلی پروژه انجام می‌شود: اطلاعات پروژه، خلاصه KPI، برنامه عملیاتی، "
-            "پیشرفت فیزیکی، داده‌های منابع و ماشین‌آلات و مصالح. در صورت نبود ساختار شیت، تنها داده‌های "
-            "مستند و قابل تشخیص وارد می‌شوند و بقیه داده‌ها در ماژول‌های مربوط قابل ویرایش هستند."
+
+        excel_card = QFrame()
+        excel_card.setObjectName("excelImportCard")
+        excel_card.setMinimumHeight(150)
+        excel_layout = QHBoxLayout(excel_card)
+        excel_layout.setContentsMargins(22, 18, 22, 18)
+        excel_layout.setSpacing(22)
+
+        excel_details = QVBoxLayout()
+        excel_details.setSpacing(7)
+        excel_title = QLabel("ورود و به‌روزرسانی اطلاعات پروژه")
+        excel_title.setObjectName("settingsCardTitle")
+        excel_details.addWidget(excel_title)
+
+        excel_description = QLabel(
+            "فایل Excel مرجع پروژه را انتخاب کنید تا اطلاعات قابل تشخیص در سامانه به‌روزرسانی شود."
         )
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{MUTED};")
-        layout.addWidget(note)
+        excel_description.setObjectName("settingsCardDescription")
+        excel_description.setWordWrap(True)
+        excel_details.addWidget(excel_description)
+
+        excel_note = QLabel(
+            "رکوردهایی که به‌صورت دستی در نرم‌افزار ثبت یا ویرایش شده‌اند حفظ می‌شوند. "
+            "موارد نیازمند بررسی پس از ورود در گزارش نتیجه نمایش داده می‌شوند."
+        )
+        excel_note.setObjectName("settingsSectionHint")
+        excel_note.setWordWrap(True)
+        excel_details.addWidget(excel_note)
+        excel_layout.addLayout(excel_details, 1)
+
+        import_button = QPushButton("انتخاب و ورود فایل Excel")
+        import_button.setObjectName("primaryAction")
+        import_button.setMinimumWidth(205)
+        import_button.setToolTip(
+            "انتخاب فایل Excel مرجع و به‌روزرسانی داده‌های قابل شناسایی پروژه"
+        )
+        import_button.clicked.connect(self.import_excel)
+        excel_layout.addWidget(import_button)
+        layout.addWidget(excel_card)
+
+        safety_title = QLabel("حفاظت از اطلاعات")
+        safety_title.setObjectName("settingsSectionTitle")
+        layout.addWidget(safety_title)
+
+        safety_hint = QLabel(
+            "پیشنهاد می‌شود پیش از ورود فایل جدید یا هر تغییر مهم، نسخه پشتیبان تهیه کنید."
+        )
+        safety_hint.setObjectName("settingsSectionHint")
+        layout.addWidget(safety_hint)
+
+        safety_cards = QHBoxLayout()
+        safety_cards.setSpacing(14)
+
+        backup_card = QFrame()
+        backup_card.setObjectName("backupCard")
+        backup_card.setMinimumHeight(168)
+        backup_layout = QVBoxLayout(backup_card)
+        backup_layout.setContentsMargins(18, 16, 18, 16)
+        backup_layout.setSpacing(8)
+        backup_title = QLabel("تهیه نسخه پشتیبان")
+        backup_title.setObjectName("settingsCardTitle")
+        backup_layout.addWidget(backup_title)
+        backup_description = QLabel(
+            "یک کپی سالم از دیتابیس فعلی ذخیره می‌کند؛ شامل اطلاعات دستی و داده‌های مرجع Excel."
+        )
+        backup_description.setObjectName("settingsCardDescription")
+        backup_description.setWordWrap(True)
+        backup_layout.addWidget(backup_description)
+        backup_layout.addStretch()
         backup_button = QPushButton("تهیه نسخه پشتیبان از دیتابیس")
+        backup_button.setObjectName("secondaryAction")
+        backup_button.setToolTip("ذخیره یک نسخه مستقل از دیتابیس فعلی")
         backup_button.clicked.connect(self.backup_database)
-        layout.addWidget(backup_button)
-        backup_note = QLabel(
-            "قبل از ورود دوباره Excel یا تست عملی، از اطلاعات فعلی نسخه پشتیبان بگیرید. "
-            "این فایل شامل رکوردهای دستی و مرجع Excel فعلی است."
-        )
-        backup_note.setWordWrap(True)
-        backup_note.setStyleSheet(f"color:{MUTED};")
-        layout.addWidget(backup_note)
+        backup_layout.addWidget(backup_button, 0, Qt.AlignRight)
+        safety_cards.addWidget(backup_card, 1)
 
-        restore_button = QPushButton("بازیابی نسخه پشتیبان")
+        restore_card = QFrame()
+        restore_card.setObjectName("restoreCard")
+        restore_card.setMinimumHeight(168)
+        restore_layout = QVBoxLayout(restore_card)
+        restore_layout.setContentsMargins(18, 16, 18, 16)
+        restore_layout.setSpacing(8)
+        restore_title = QLabel("بازیابی نسخه پشتیبان")
+        restore_title.setObjectName("settingsCardTitle")
+        restore_layout.addWidget(restore_title)
+        restore_description = QLabel(
+            "دیتابیس فعال با فایل انتخاب‌شده جایگزین می‌شود. پیش از جایگزینی، "
+            "نسخه ایمنی خودکار از اطلاعات فعلی ساخته خواهد شد."
+        )
+        restore_description.setObjectName("settingsCardDescription")
+        restore_description.setWordWrap(True)
+        restore_layout.addWidget(restore_description)
+        restore_layout.addStretch()
+        restore_button = QPushButton("انتخاب فایل و بازیابی")
+        restore_button.setObjectName("dangerAction")
+        restore_button.setToolTip(
+            "این عملیات دیتابیس فعال را جایگزین می‌کند و نیازمند تأیید نهایی است"
+        )
         restore_button.clicked.connect(self.restore_database)
-        layout.addWidget(restore_button)
-        restore_note = QLabel(
-            "بازیابی، دیتابیس فعال را جایگزین می‌کند. پیش از جایگزینی، "
-            "در صورت وجود دیتابیس فعلی یک نسخه ایمنی خودکار ساخته می‌شود."
-        )
-        restore_note.setWordWrap(True)
-        restore_note.setStyleSheet(f"color:{MUTED};")
-        layout.addWidget(restore_note)
+        restore_layout.addWidget(restore_button, 0, Qt.AlignRight)
+        safety_cards.addWidget(restore_card, 1)
 
-        button = QPushButton("انتخاب و ورود فایل Excel")
-        button.clicked.connect(self.import_excel)
-        layout.addWidget(button)
+        layout.addLayout(safety_cards)
         layout.addStretch()
+
+dStretch()
 
     def backup_database(self):
         source = Path(DB_PATH)
