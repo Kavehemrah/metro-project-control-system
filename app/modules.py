@@ -5445,8 +5445,6 @@ class SettingsPage(QWidget):
         layout.addLayout(safety_cards)
         layout.addStretch()
 
-dStretch()
-
     def backup_database(self):
         source = Path(DB_PATH)
         if not source.exists():
