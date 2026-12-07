@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QFrame,
     QScrollArea,
     QTableWidget,
@@ -124,7 +125,7 @@ class MiniChart(QWidget):
 
 
 class Dashboard(QWidget):
-    def __init__(self, project_id=None):
+    def __init__(self, project_id=None, on_navigate=None):
         super().__init__()
         if project_id is None:
             conn = connect()
@@ -134,6 +135,7 @@ class Dashboard(QWidget):
                 conn.close()
         else:
             self.project_id = int(project_id)
+        self.on_navigate = on_navigate
         self.setLayoutDirection(Qt.RightToLeft)
         page_layout = QVBoxLayout(self)
         page_layout.setContentsMargins(0, 0, 0, 0)
@@ -219,6 +221,23 @@ class Dashboard(QWidget):
         header.addWidget(period)
         root.addLayout(header)
 
+        if self.on_navigate is not None:
+            quick_actions = QHBoxLayout()
+            quick_actions.setSpacing(8)
+            for label, page_index in [
+                ("برنامه اجرایی", 1),
+                ("ثبت عملکرد روزانه", 2),
+                ("برآورد فعالیت", 4),
+                ("ریسک‌ها", 8),
+            ]:
+                button = QPushButton(label)
+                button.setMinimumHeight(36)
+                button.clicked.connect(
+                    lambda checked=False, target=page_index: self.on_navigate(target)
+                )
+                quick_actions.addWidget(button, 1)
+            root.addLayout(quick_actions)
+
         cards = QHBoxLayout()
         cards.setSpacing(12)
         cards.addWidget(
@@ -290,15 +309,14 @@ class Dashboard(QWidget):
         workflow_layout = QVBoxLayout(workflow_frame)
         workflow_layout.setContentsMargins(16, 12, 16, 12)
         workflow_layout.setSpacing(6)
-        workflow_title = QLabel("از کجا شروع کنم؟ گردش کار پیشنهادی")
+        workflow_title = QLabel("گردش کار اجرایی پروژه")
         workflow_title.setStyleSheet(f"font-size:16px;font-weight:700;color:{TEXT};border:0;")
         workflow_layout.addWidget(workflow_title)
         workflow_steps = [
-            ("۱. برنامه‌ریزی", "در «۱ | تعریف فعالیت و برنامه» فعالیت، حجم کل، تاریخ‌ها، پیش‌نیازها و برنامه روزانه را تعریف یا کنترل کن."),
-            ("۲. ثبت اجرا", "در «۲ | ثبت عملکرد روزانه» فقط مقدار واقعی اجراشده و تاریخ آن را ثبت کن؛ برنامه و عملکرد را با هم در یک فرم وارد نکن."),
-            ("۳. برآورد قبل از اجرا", "در «۴ | برآورد هزینه و نیاز هر فعالیت» هزینه پایه و ضریب مصرف مصالح/ماشین‌آلات/نیروی انسانی برای هر واحد فعالیت را تعریف کن."),
-            ("۴. کنترل تأمین", "در منوهای ۵ تا ۷ موجودی، ظرفیت و تأمین کلی منابع را بررسی کن. این منوها جای برآورد نیاز هر فعالیت را نمی‌گیرند."),
-            ("۵. کنترل مالی و مدیریت", "در «۳ | کنترل مالی» ارقام مرجع Excel، دفتر واقعی و پوشش هزینه را جدا بررسی کن؛ در پایان داشبورد، ریسک‌ها و گزارش‌ها را کنترل کن."),
+            ("برنامه‌ریزی", "فعالیت‌ها، مقادیر کل، تاریخ‌ها و پیش‌نیازها را در برنامه اجرایی کنترل کن."),
+            ("ثبت اجرا", "مقدار واقعی اجراشده را همراه تاریخ و توضیح در عملکرد روزانه ثبت کن؛ برنامه و واقعیت را جدا نگه دار."),
+            ("برآورد و تأمین", "هزینه و نیاز هر فعالیت را برآورد کن و ظرفیت ماشین‌آلات، نیروی انسانی و مصالح را بررسی کن."),
+            ("کنترل و پیگیری", "انحراف‌ها، ریسک‌ها و گزارش‌ها را بررسی کن و برای موارد مهم اقدام اصلاحی تعریف کن."),
         ]
         for step_title, step_text in workflow_steps:
             line = QLabel(f"<b>{step_title}</b> — {step_text}")

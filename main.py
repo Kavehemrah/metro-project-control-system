@@ -4,12 +4,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
 from app.db import get_active_project_id, seed
 from app.theme import NAV, apply_theme
 from app.ui import Dashboard
@@ -22,6 +24,35 @@ from app.modules import (
     RiskPage,
     SettingsPage,
 )
+
+
+NAVIGATION_GROUPS = (
+    ("نمای کلی", (("داشبورد", 0),)),
+    ("برنامه و اجرا", (("برنامه اجرایی", 1), ("عملکرد روزانه", 2))),
+    ("برآورد و امور مالی", (("کنترل مالی", 3), ("برآورد فعالیت", 4))),
+    ("منابع و پشتیبانی", (("ماشین‌آلات", 5), ("نیروی انسانی", 6), ("مصالح و انبار", 7))),
+    ("کنترل و گزارش", (("ریسک‌ها", 8), ("گزارش‌ها", 9))),
+    ("مدیریت سامانه", (("تنظیمات و Excel", 10),)),
+)
+
+
+def populate_sidebar(side):
+    """Add non-selectable group headings and preserve page indices in item data."""
+    page_rows = {}
+    for group_title, pages in NAVIGATION_GROUPS:
+        heading = QListWidgetItem(group_title)
+        heading.setFlags(Qt.ItemIsEnabled)
+        heading.setForeground(QColor("#A9C6BD"))
+        heading.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        heading.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        side.addItem(heading)
+
+        for page_title, page_index in pages:
+            item = QListWidgetItem(page_title)
+            item.setData(Qt.UserRole, page_index)
+            side.addItem(item)
+            page_rows[page_index] = side.count() - 1
+    return page_rows
 
 
 class MainWindow(QMainWindow):
@@ -62,25 +93,15 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(brand)
         sidebar_layout.addWidget(subtitle)
         sidebar_layout.addWidget(side, 1)
-        side.addItems(
-            [
-                "۰ | داشبورد",
-                "۱ | برنامه اجرایی",
-                "۲ | عملکرد روزانه",
-                "۳ | کنترل مالی",
-                "۴ | برآورد فعالیت",
-                "۵ | ماشین‌آلات",
-                "۶ | نیروی انسانی",
-                "۷ | مصالح و انبار",
-                "۸ | ریسک‌ها",
-                "۹ | گزارش‌ها",
-                "۱۰ | تنظیمات و Excel",
-            ]
-        )
+        self.navigation_rows = populate_sidebar(side)
+        self.navigation_list = side
 
         stack = QStackedWidget()
         self.stack = stack
-        self.dashboard = Dashboard(self.project_id)
+        self.dashboard = Dashboard(
+            self.project_id,
+            on_navigate=self.navigate_to_page,
+        )
         stack.addWidget(self.dashboard)
         stack.addWidget(ActivityPage("برنامه اجرایی", project_id=self.project_id))
         stack.addWidget(ActivityPage("پیشرفت فیزیکی", progress_only=True, project_id=self.project_id))
@@ -93,13 +114,28 @@ class MainWindow(QMainWindow):
         stack.addWidget(ReportsPage(self.project_id))
         stack.addWidget(SettingsPage(self.refresh_data))
 
-        side.currentRowChanged.connect(stack.setCurrentIndex)
-        side.currentRowChanged.connect(self.refresh_dashboard_if_selected)
-        side.setCurrentRow(0)
+        side.currentRowChanged.connect(self.navigate_to_row)
+        side.setCurrentRow(self.navigation_rows[0])
 
         lay.addWidget(sidebar)
         lay.addWidget(stack)
         self.setCentralWidget(root)
+
+    def navigate_to_page(self, page_index):
+        row = self.navigation_rows.get(int(page_index))
+        if row is not None:
+            self.navigation_list.setCurrentRow(row)
+
+    def navigate_to_row(self, row):
+        if row < 0:
+            return
+        item = self.navigation_list.item(row)
+        page_index = item.data(Qt.UserRole)
+        if page_index is None:
+            return
+        page_index = int(page_index)
+        self.stack.setCurrentIndex(page_index)
+        self.refresh_dashboard_if_selected(page_index)
 
     def refresh_data(self):
         # Excel import affects more than the dashboard and finance summary.

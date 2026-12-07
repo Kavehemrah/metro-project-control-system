@@ -1,0 +1,79 @@
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QListWidget, QPushButton
+
+import main
+import app.ui as ui
+from app.db import connect as db_connect
+
+
+def test_sidebar_navigation_groups_pages_without_changing_their_indices():
+    app = QApplication.instance() or QApplication([])
+    side = QListWidget()
+
+    page_rows = main.populate_sidebar(side)
+
+    assert set(page_rows) == set(range(11))
+    assert len(page_rows) == 11
+
+    headings = [
+        side.item(row)
+        for row in range(side.count())
+        if side.item(row).data(Qt.UserRole) is None
+    ]
+    assert [item.text() for item in headings] == [
+        "نمای کلی",
+        "برنامه و اجرا",
+        "برآورد و امور مالی",
+        "منابع و پشتیبانی",
+        "کنترل و گزارش",
+        "مدیریت سامانه",
+    ]
+    assert all(not (item.flags() & Qt.ItemIsSelectable) for item in headings)
+
+    for page_index, row in page_rows.items():
+        assert side.item(row).data(Qt.UserRole) == page_index
+
+    assert app is not None
+
+
+def test_dashboard_quick_actions_navigate_to_the_expected_pages(monkeypatch, tmp_path):
+    app = QApplication.instance() or QApplication([])
+    db_path = tmp_path / "dashboard-quick-actions.db"
+    conn = db_connect(db_path)
+    conn.execute(
+        "INSERT INTO project(id,name,contract_value,period_label) "
+        "VALUES(1,'Dashboard quick actions',100000,'مهر 1405')"
+    )
+    conn.execute(
+        "INSERT INTO kpi(project_id,physical_progress,revenue,cost,balance,revenue_progress) "
+        "VALUES(1,0,1000,600,400,0)"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(ui, "connect", lambda: db_connect(db_path))
+    visited_pages = []
+    page = ui.Dashboard(project_id=1, on_navigate=visited_pages.append)
+
+    buttons = {
+        button.text(): button
+        for button in page.findChildren(QPushButton)
+    }
+    expected = {
+        "برنامه اجرایی": 1,
+        "ثبت عملکرد روزانه": 2,
+        "برآورد فعالیت": 4,
+        "ریسک‌ها": 8,
+    }
+    assert set(buttons) == set(expected)
+
+    for label, page_index in expected.items():
+        buttons[label].click()
+        assert visited_pages[-1] == page_index
+
+    page.close()
+    assert app is not None
