@@ -267,6 +267,7 @@ class Dashboard(QWidget):
                 ("ریسک‌ها", 8),
             ]:
                 button = QPushButton(label)
+                button.setObjectName("dashboardQuickAction")
                 button.setMinimumHeight(36)
                 button.clicked.connect(
                     lambda checked=False, target=page_index: self.on_navigate(target)
