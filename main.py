@@ -101,10 +101,14 @@ class MainWindow(QMainWindow):
         self.dashboard = Dashboard(
             self.project_id,
             on_navigate=self.navigate_to_page,
+            on_open_activity=self.open_activity_from_dashboard,
         )
         stack.addWidget(self.dashboard)
         stack.addWidget(ActivityPage("برنامه اجرایی", project_id=self.project_id))
-        stack.addWidget(ActivityPage("پیشرفت فیزیکی", progress_only=True, project_id=self.project_id))
+        self.progress_page = ActivityPage(
+            "پیشرفت فیزیکی", progress_only=True, project_id=self.project_id
+        )
+        stack.addWidget(self.progress_page)
         stack.addWidget(FinancePage(self.project_id))
         stack.addWidget(ActivityCostResourcePage(self.project_id))
         stack.addWidget(ResourcePage("منابع و ماشین‌آلات", "ماشین‌آلات", project_id=self.project_id))
@@ -125,6 +129,10 @@ class MainWindow(QMainWindow):
         row = self.navigation_rows.get(int(page_index))
         if row is not None:
             self.navigation_list.setCurrentRow(row)
+
+    def open_activity_from_dashboard(self, activity_id):
+        self.navigate_to_page(2)
+        self.progress_page.open_workspace(activity_id=int(activity_id))
 
     def navigate_to_row(self, row):
         if row < 0:

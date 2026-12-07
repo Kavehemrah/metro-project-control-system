@@ -125,7 +125,7 @@ class MiniChart(QWidget):
 
 
 class Dashboard(QWidget):
-    def __init__(self, project_id=None, on_navigate=None):
+    def __init__(self, project_id=None, on_navigate=None, on_open_activity=None):
         super().__init__()
         if project_id is None:
             conn = connect()
@@ -136,6 +136,7 @@ class Dashboard(QWidget):
         else:
             self.project_id = int(project_id)
         self.on_navigate = on_navigate
+        self.on_open_activity = on_open_activity
         self.setLayoutDirection(Qt.RightToLeft)
         page_layout = QVBoxLayout(self)
         page_layout.setContentsMargins(0, 0, 0, 0)
@@ -345,9 +346,15 @@ class Dashboard(QWidget):
         activity_frame = QFrame()
         activity_frame.setStyleSheet("background:white;border:1px solid #E4EAF0;border-radius:8px;")
         activity_layout = QVBoxLayout(activity_frame)
-        activity_heading = QLabel(f"فعالیت‌های نیازمند اقدام  |  {len(activities)} مورد")
+        activity_heading = QLabel("مهم‌ترین فعالیت‌های نیازمند اقدام")
         activity_heading.setStyleSheet(f"font-size:15px;font-weight:700;color:{TEXT};")
         activity_layout.addWidget(activity_heading)
+        if self.on_open_activity is not None:
+            activity_hint = QLabel(
+                "برای باز کردن پرونده و سوابق همان فعالیت، روی ردیف آن دوبار کلیک کن."
+            )
+            activity_hint.setStyleSheet(f"color:{MUTED};font-size:10px;")
+            activity_layout.addWidget(activity_hint)
 
         activity_table = QTableWidget()
         activity_table.setColumnCount(6)
@@ -363,6 +370,8 @@ class Dashboard(QWidget):
         activity_table.setWordWrap(False)
         activity_table.setMinimumHeight(220)
         activity_table.verticalHeader().setDefaultSectionSize(36)
+        self.activity_table = activity_table
+        activity_table.cellDoubleClicked.connect(self._open_activity_from_dashboard)
         activity_table.setRowCount(max(1, len(activities)))
         activity_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         activity_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
@@ -384,6 +393,7 @@ class Dashboard(QWidget):
                 for column, value in enumerate(values):
                     cell = QTableWidgetItem(str(value))
                     if column == 0:
+                        cell.setData(Qt.UserRole, int(activity["id"]))
                         cell.setForeground(QColor(RED if activity["priority"] == 3 else ORANGE))
                         cell.setFont(QFont(font_family(), 9, QFont.Bold))
                     activity_table.setItem(row, column, cell)
@@ -464,3 +474,11 @@ class Dashboard(QWidget):
         lower.addWidget(discrepancy_frame, 2)
 
         root.addLayout(lower)
+
+    def _open_activity_from_dashboard(self, row, _column):
+        if self.on_open_activity is None or row < 0:
+            return
+        first_cell = self.activity_table.item(row, 0)
+        activity_id = first_cell.data(Qt.UserRole) if first_cell is not None else None
+        if activity_id is not None:
+            self.on_open_activity(int(activity_id))

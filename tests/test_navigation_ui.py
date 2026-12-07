@@ -77,3 +77,40 @@ def test_dashboard_quick_actions_navigate_to_the_expected_pages(monkeypatch, tmp
 
     page.close()
     assert app is not None
+
+
+def test_dashboard_critical_activity_opens_its_activity_workspace(monkeypatch, tmp_path):
+    app = QApplication.instance() or QApplication([])
+    db_path = tmp_path / "dashboard-open-activity.db"
+    conn = db_connect(db_path)
+    conn.execute(
+        "INSERT INTO project(id,name,contract_value,period_label) "
+        "VALUES(1,'Dashboard activity navigation',100000,'مهر 1405')"
+    )
+    conn.execute(
+        "INSERT INTO kpi(project_id,physical_progress,revenue,cost,balance,revenue_progress) "
+        "VALUES(1,0,1000,600,400,0)"
+    )
+    activity_id = conn.execute(
+        """
+        INSERT INTO activity(
+            project_id,row_no,position,zone,title,unit,quantity,remaining_qty,
+            progress,delay_days,status,source
+        ) VALUES(1,7,'تونل ۴','خط شرقی','بتن‌ریزی اسلب','مترمکعب',100,75,
+                 0.25,4,'CRITICAL','MANUAL')
+        """
+    ).lastrowid
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(ui, "connect", lambda: db_connect(db_path))
+    opened_activities = []
+    page = ui.Dashboard(project_id=1, on_open_activity=opened_activities.append)
+
+    assert page.activity_table.rowCount() == 1
+    assert page.activity_table.item(0, 0).data(Qt.UserRole) == activity_id
+    page.activity_table.cellDoubleClicked.emit(0, 1)
+    assert opened_activities == [activity_id]
+
+    page.close()
+    assert app is not None
