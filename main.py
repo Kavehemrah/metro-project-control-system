@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
             self.project_id,
             on_navigate=self.navigate_to_page,
             on_open_activity=self.open_activity_from_dashboard,
+            on_open_risk_action=self.open_risk_action_from_dashboard,
         )
         stack.addWidget(self.dashboard)
         stack.addWidget(ActivityPage("برنامه اجرایی", project_id=self.project_id))
@@ -114,7 +115,8 @@ class MainWindow(QMainWindow):
         stack.addWidget(ResourcePage("منابع و ماشین‌آلات", "ماشین‌آلات", project_id=self.project_id))
         stack.addWidget(ResourcePage("نیروی انسانی", "نیروی انسانی", project_id=self.project_id))
         stack.addWidget(ResourcePage("مصالح و انبار", "مصالح", project_id=self.project_id))
-        stack.addWidget(RiskPage(self.project_id))
+        self.risk_page = RiskPage(self.project_id)
+        stack.addWidget(self.risk_page)
         stack.addWidget(ReportsPage(self.project_id))
         stack.addWidget(SettingsPage(self.refresh_data))
 
@@ -133,6 +135,13 @@ class MainWindow(QMainWindow):
     def open_activity_from_dashboard(self, activity_id):
         self.navigate_to_page(2)
         self.progress_page.open_workspace(activity_id=int(activity_id))
+
+    def open_risk_action_from_dashboard(self, risk_id, action_id):
+        self.navigate_to_page(8)
+        self.risk_page.open_corrective_action(
+            risk_id=int(risk_id),
+            action_id=int(action_id),
+        )
 
     def navigate_to_row(self, row):
         if row < 0:
