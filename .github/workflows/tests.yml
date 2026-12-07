@@ -8,11 +8,23 @@ on:
       - feature/actual-finance-eac
       - feature/activity-cost-resource-planning
       - fix/activity-daily-workspace
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "main.py"
+      - "requirements*.txt"
+      - ".github/workflows/tests.yml"
   pull_request:
     branches:
       - main
       - feature/schedule-finance-resource-forecast
       - feature/actual-finance-eac
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "main.py"
+      - "requirements*.txt"
+      - ".github/workflows/tests.yml"
 
 jobs:
   pytest:
