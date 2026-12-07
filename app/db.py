@@ -266,6 +266,26 @@ CREATE TABLE IF NOT EXISTS risk (
     FOREIGN KEY(project_id) REFERENCES project(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS risk_action (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    risk_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    responsible TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'باز',
+    completion_date TEXT,
+    followup_note TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    source TEXT DEFAULT 'MANUAL',
+    FOREIGN KEY(project_id) REFERENCES project(id) ON DELETE CASCADE,
+    FOREIGN KEY(risk_id) REFERENCES risk(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_risk_action_project_risk_due
+ON risk_action(project_id, risk_id, due_date, id);
+
 CREATE TABLE IF NOT EXISTS calendar_holiday (
     id INTEGER PRIMARY KEY,
     project_id INTEGER NOT NULL,

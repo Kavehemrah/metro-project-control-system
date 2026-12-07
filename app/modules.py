@@ -3652,15 +3652,15 @@ class ResourcePage(RecordPage):
         return values
 
 
-RISK_FIELDS = [
-    ("category", "دسته", "text", {}),
-    ("title", "شرح ریسک", "text", {}),
-    ("consequence", "پیامد", "text", {}),
-    ("existing_controls", "کنترل‌های موجود", "text", {}),
-    ("probability", "احتمال (۱ تا ۵)", "integer", {"minimum": 1, "maximum": 5}),
-    ("impact", "اثر (۱ تا ۵)", "integer", {"minimum": 1, "maximum": 5}),
-    ("control", "ضریب کنترل (۱ تا ۵)", "integer", {"minimum": 1, "maximum": 5}),
-    ("action", "اقدام اصلاحی", "text", {}),
+RISK_ACTION_STATUSES = ["باز", "در حال انجام", "انجام‌شده", "متوقف"]
+
+RISK_ACTION_FIELDS = [
+    ("title", "شرح اقدام *", "text", {}),
+    ("responsible", "مسئول اقدام *", "text", {}),
+    ("due_date", "مهلت انجام *", "date", {"hint": "تاریخ شمسی؛ نمونه: 1405/07/17"}),
+    ("status", "وضعیت", "choice", {"choices": RISK_ACTION_STATUSES, "default": "باز"}),
+    ("completion_date", "تاریخ تکمیل", "date", {"hint": "فقط برای اقدام انجام‌شده وارد شود."}),
+    ("followup_note", "شرح پیگیری / نتیجه", "multiline", {}),
 ]
 
 
@@ -3668,7 +3668,7 @@ class RiskPage(RecordPage):
     def __init__(self, project_id=None):
         super().__init__(
             "ریسک و اقدامات اصلاحی",
-            "SELECT * FROM risk WHERE project_id=? ORDER BY score DESC",
+            "SELECT * FROM risk WHERE project_id=? ORDER BY score DESC, id",
             [
                 ("category", "دسته", None),
                 ("title", "شرح ریسک", None),
@@ -3678,15 +3678,15 @@ class RiskPage(RecordPage):
                 ("impact", "اثر", None),
                 ("control", "کنترل", None),
                 ("score", "امتیاز", None),
-                ("action", "اقدام اصلاحی", None),
+                ("action", "اقدام پیشنهادی", None),
             ],
             RISK_FIELDS,
             "risk",
             project_id=project_id,
         )
         help_notice = QLabel(
-            "اینجا ریسک‌های پروژه و اقدام پیشنهادی را ثبت کن؛ برای هر ریسک احتمال، اثر، کنترل موجود و اقدام لازم را وارد کن. "
-            "این بخش فعلاً گردش کامل مسئول اقدام، مهلت، وضعیت اجرا و تأیید بسته‌شدن ریسک را ندارد."
+            "برای هر ریسک، احتمال و اثر را ارزیابی کن و سپس یک یا چند اقدام اصلاحی مستقل بساز. "
+            "هر اقدام باید مسئول، مهلت و وضعیت مشخص داشته باشد؛ اقدام معوق تا زمان تکمیل، باز می‌ماند."
         )
         help_notice.setWordWrap(True)
         help_notice.setStyleSheet(
@@ -3694,10 +3694,264 @@ class RiskPage(RecordPage):
         )
         self.layout().insertWidget(1, help_notice)
 
+        self.action_heading = QLabel("اقدامات اصلاحی ریسک انتخاب‌شده")
+        self.action_heading.setStyleSheet(f"font-size:16px;font-weight:700;color:{TEXT};")
+        self.layout().addWidget(self.action_heading)
+        self.action_summary = QLabel("برای نمایش اقدامات، یک ریسک را انتخاب کن.")
+        self.action_summary.setWordWrap(True)
+        self.action_summary.setStyleSheet(f"color:{MUTED};")
+        self.layout().addWidget(self.action_summary)
+
+        action_buttons = QHBoxLayout()
+        self.add_action_button = QPushButton("ثبت اقدام اصلاحی")
+        self.edit_action_button = QPushButton("ویرایش اقدام")
+        self.delete_action_button = QPushButton("حذف اقدام")
+        self.refresh_actions_button = QPushButton("بروزرسانی اقدامات")
+        for button in (
+            self.add_action_button,
+            self.edit_action_button,
+            self.delete_action_button,
+            self.refresh_actions_button,
+        ):
+            action_buttons.addWidget(button)
+        action_buttons.addStretch()
+        self.layout().addLayout(action_buttons)
+
+        self.action_table = QTableWidget()
+        _configure_table(
+            self.action_table,
+            ["شرح اقدام", "مسئول", "مهلت", "وضعیت", "تاریخ تکمیل", "آخرین پیگیری"],
+        )
+        self.action_table.setMinimumHeight(190)
+        self.layout().addWidget(self.action_table, 1)
+
+        self.risk_action_records = []
+        self.table.currentCellChanged.connect(
+            lambda *_args: self.refresh_risk_actions()
+        )
+        self.add_action_button.clicked.connect(self.add_corrective_action)
+        self.edit_action_button.clicked.connect(self.edit_corrective_action)
+        self.delete_action_button.clicked.connect(self.delete_corrective_action)
+        self.refresh_actions_button.clicked.connect(self.refresh_risk_actions)
+
+        if self.records:
+            self.table.setCurrentCell(0, 0)
+        self.refresh_risk_actions()
+
     def prepare_values(self, values):
         values["score"] = values["probability"] * values["impact"] * values["control"]
         values["source"] = "MANUAL"
         return values
+
+    def records_changed(self):
+        self.refresh_risk_actions()
+
+    def _selected_risk_id(self):
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.records):
+            return None
+        return int(self.records[row]["id"])
+
+    def _selected_action(self):
+        row = self.action_table.currentRow()
+        if row < 0 or row >= len(self.risk_action_records):
+            QMessageBox.information(
+                self, "انتخاب اقدام", "ابتدا یک اقدام اصلاحی را از فهرست انتخاب کن."
+            )
+            return None
+        return self.risk_action_records[row]
+
+    def _action_dialog(self, title, initial=None):
+        dialog = RecordDialog(title, RISK_ACTION_FIELDS, initial, self)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        try:
+            values = dialog.values()
+            for key, label in (
+                ("title", "شرح اقدام"),
+                ("responsible", "مسئول اقدام"),
+                ("due_date", "مهلت انجام"),
+            ):
+                if not values.get(key):
+                    raise ValueError(f"فیلد «{label}» الزامی است.")
+            values["due_date"] = normalize_date(values["due_date"])
+            if values.get("completion_date"):
+                values["completion_date"] = normalize_date(values["completion_date"])
+            if values["status"] == "انجام‌شده":
+                values["completion_date"] = (
+                    values.get("completion_date") or date.today().isoformat()
+                )
+            else:
+                values["completion_date"] = None
+        except ValueError as error:
+            QMessageBox.warning(self, "ورودی نامعتبر", str(error))
+            return None
+        return values
+
+    def refresh_risk_actions(self):
+        risk_id = self._selected_risk_id()
+        self.risk_action_records = []
+        self.action_table.setRowCount(0)
+        if risk_id is None:
+            self.action_summary.setText("برای نمایش اقدامات، یک ریسک را انتخاب کن.")
+            for button in (
+                self.add_action_button,
+                self.edit_action_button,
+                self.delete_action_button,
+            ):
+                button.setEnabled(False)
+            return
+
+        conn = connect()
+        try:
+            self.risk_action_records = conn.execute(
+                """
+                SELECT * FROM risk_action
+                WHERE project_id=? AND risk_id=?
+                ORDER BY CASE WHEN status='انجام‌شده' THEN 1 ELSE 0 END,
+                         due_date, id
+                """,
+                (self.project_id, risk_id),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        today = date.today().isoformat()
+        overdue_count = sum(
+            1
+            for action in self.risk_action_records
+            if action["status"] != "انجام‌شده"
+            and action["due_date"]
+            and action["due_date"] < today
+        )
+        completed_count = sum(
+            1 for action in self.risk_action_records
+            if action["status"] == "انجام‌شده"
+        )
+        open_count = len(self.risk_action_records) - completed_count
+        self.action_summary.setText(
+            f"کل اقدامات: {len(self.risk_action_records)}  |  باز / در جریان: {open_count}  |  "
+            f"معوق: {overdue_count}  |  تکمیل‌شده: {completed_count}"
+        )
+
+        self.action_table.setRowCount(len(self.risk_action_records))
+        for row_index, action in enumerate(self.risk_action_records):
+            status = str(action["status"] or "باز")
+            is_overdue = (
+                status != "انجام‌شده"
+                and bool(action["due_date"])
+                and action["due_date"] < today
+            )
+            display_status = f"{status} — معوق" if is_overdue else status
+            values = [
+                action["title"],
+                action["responsible"],
+                format_date(action["due_date"]),
+                display_status,
+                format_date(action["completion_date"]),
+                action["followup_note"],
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value or ""))
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if column == 0:
+                    item.setData(Qt.UserRole, int(action["id"]))
+                self.action_table.setItem(row_index, column, item)
+
+        has_actions = bool(self.risk_action_records)
+        self.add_action_button.setEnabled(True)
+        self.edit_action_button.setEnabled(has_actions)
+        self.delete_action_button.setEnabled(has_actions)
+
+    def add_corrective_action(self):
+        risk_id = self._selected_risk_id()
+        if risk_id is None:
+            QMessageBox.information(self, "انتخاب ریسک", "ابتدا یک ریسک را انتخاب کن.")
+            return
+        values = self._action_dialog("ثبت اقدام اصلاحی")
+        if values is None:
+            return
+        conn = connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO risk_action(
+                    project_id,risk_id,title,responsible,due_date,status,
+                    completion_date,followup_note,source
+                ) VALUES(?,?,?,?,?,?,?,?, 'MANUAL')
+                """,
+                (
+                    self.project_id,
+                    risk_id,
+                    values["title"],
+                    values["responsible"],
+                    values["due_date"],
+                    values["status"],
+                    values["completion_date"],
+                    values["followup_note"],
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.refresh_risk_actions()
+
+    def edit_corrective_action(self):
+        action = self._selected_action()
+        if action is None:
+            return
+        values = self._action_dialog("ویرایش اقدام اصلاحی", dict(action))
+        if values is None:
+            return
+        conn = connect()
+        try:
+            conn.execute(
+                """
+                UPDATE risk_action
+                SET title=?,responsible=?,due_date=?,status=?,completion_date=?,
+                    followup_note=?,updated_at=CURRENT_TIMESTAMP
+                WHERE id=? AND risk_id=? AND project_id=?
+                """,
+                (
+                    values["title"],
+                    values["responsible"],
+                    values["due_date"],
+                    values["status"],
+                    values["completion_date"],
+                    values["followup_note"],
+                    action["id"],
+                    action["risk_id"],
+                    self.project_id,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.refresh_risk_actions()
+
+    def delete_corrective_action(self):
+        action = self._selected_action()
+        if action is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "تأیید حذف",
+            "این اقدام اصلاحی حذف شود؟",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        conn = connect()
+        try:
+            conn.execute(
+                "DELETE FROM risk_action WHERE id=? AND risk_id=? AND project_id=?",
+                (action["id"], action["risk_id"], self.project_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.refresh_risk_actions()
 
 
 
