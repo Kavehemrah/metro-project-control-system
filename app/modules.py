@@ -3807,9 +3807,11 @@ class RiskPage(RecordPage):
             None,
         )
         if risk_row is None:
-            return False
+            raise RuntimeError(
+                f"Dashboard selection: risk {risk_id} not found in project "
+                f"{self.project_id}; loaded={[int(row['id']) for row in self.records]}"
+            )
 
-        # Validate that the requested action belongs to this project and risk.
         conn = connect()
         try:
             target_action = conn.execute(
@@ -3822,42 +3824,47 @@ class RiskPage(RecordPage):
         finally:
             conn.close()
         if target_action is None:
-            return False
+            raise RuntimeError(
+                f"Dashboard selection: action {action_id} does not belong to "
+                f"risk {risk_id} in project {self.project_id}"
+            )
 
-        # Keep the requested context explicitly. This also supports dashboard
-        # navigation before the page has been shown and its table has focus.
+        # The table may be hidden when the dashboard dispatches navigation.
+        # Set the selected record context directly, then populate its child view.
         self._dashboard_selected_risk_id = int(risk_id)
         self._dashboard_selected_action_id = int(action_id)
-
-        item = self.table.item(risk_row, 0)
-        if item is not None:
-            self.table.setCurrentItem(item)
-            self.table.selectRow(risk_row)
-        else:
-            self.table.setCurrentCell(risk_row, 0)
-
         self.refresh_risk_actions()
+
         action_row = next(
             (
                 row
-                for row in range(self.action_table.rowCount())
-                if self.action_table.item(row, 0) is not None
-                and int(self.action_table.item(row, 0).data(Qt.UserRole) or 0)
-                == int(action_id)
+                for row, record in enumerate(self.risk_action_records)
+                if int(record["id"]) == int(action_id)
             ),
             None,
         )
         if action_row is None:
-            self._dashboard_selected_action_id = None
-            return False
+            raise RuntimeError(
+                "Dashboard selection: action validated in database but missing "
+                f"from loaded action records; risk={self._selected_risk_id()}, "
+                f"actions={[int(row['id']) for row in self.risk_action_records]}"
+            )
 
+        # Use the database record index, not the current widget row, to resolve
+        # the visible row. QTableWidget may not have a current row before show().
         action_item = self.action_table.item(action_row, 0)
-        if action_item is not None:
-            self.action_table.setCurrentItem(action_item)
-            self.action_table.selectRow(action_row)
-            self.action_table.scrollToItem(action_item)
-        else:
-            self.action_table.setCurrentCell(action_row, 0)
+        if action_item is None:
+            raise RuntimeError(
+                f"Dashboard selection: action row {action_row} has no visible item"
+            )
+        self.action_table.setCurrentItem(action_item)
+        self.action_table.selectRow(action_row)
+        self.action_table.scrollToItem(action_item)
+
+        risk_item = self.table.item(risk_row, 0)
+        if risk_item is not None:
+            self.table.setCurrentItem(risk_item)
+            self.table.selectRow(risk_row)
         return True
 
     def _action_dialog(self, title, initial=None):
