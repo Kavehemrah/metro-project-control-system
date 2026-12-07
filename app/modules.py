@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 
 from openpyxl.utils.exceptions import InvalidFileException
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtWidgets import (
     QCompleter,
     QComboBox,
@@ -3868,9 +3868,20 @@ class RiskPage(RecordPage):
             raise RuntimeError(
                 f"Dashboard selection: action row {action_row} has no visible item"
             )
-        self.action_table.setCurrentItem(action_item)
-        self.action_table.selectRow(action_row)
+        # Set the current index through Qt's selection model explicitly.
+        # This also works when the page/table is still hidden during dashboard
+        # navigation; setCurrentItem alone can leave currentRow() at -1.
+        current_index = self.action_table.model().index(action_row, 0)
+        self.action_table.selectionModel().setCurrentIndex(
+            current_index,
+            QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+        )
         self.action_table.scrollToItem(action_item)
+        if self.action_table.currentRow() != action_row:
+            raise RuntimeError(
+                "Dashboard selection: Qt did not activate the requested action row; "
+                f"expected={action_row}, current={self.action_table.currentRow()}"
+            )
         return True
 
     def _action_dialog(self, title, initial=None):
